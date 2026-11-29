@@ -348,6 +348,12 @@ const lunchReqLook = () => page.$eval('.pr-sheet[data-team="Y2"]', el => {
     // 줄 구분선 — 바탕보다 진해야 회색 칸 안에서도 줄이 보인다
     rowLine: lum(cs(cells[1]).borderTopColor),
     adjust: cs(cells[0]).printColorAdjust || cs(cells[0]).webkitPrintColorAdjust || '',
+    // 컬러에서 어울리는가 — 표와 같은 남색 계열이어야 한다 (v138)
+    thBgColor: cs(th).backgroundColor,
+    titleInk: cs(el.querySelector('.pr-title')).color,
+    bodyRgb: (cs(cells[0]).backgroundColor.match(/\d+/g) || []).slice(0, 3).map(Number),
+    borderColors: [cs(th).borderTopColor, cs(cells[0]).borderLeftColor, cs(cells[0]).borderRightColor,
+                   cs(cells[cells.length - 1]).borderBottomColor],
   };
 });
 const lrLook = await lunchReqLook();
@@ -356,7 +362,7 @@ ok('김밥신청은 김밥 다음 칸이다',
 ok('김밥신청 머리글 하나 · 본문 칸은 인원 수만큼 표시가 붙는다',
    lrLook.thTagged === 1 && lrLook.tdTagged === lrLook.rows && lrLook.rows === 12 && lrLook.inColumn,
    `머리글 ${lrLook.thTagged} · 칸 ${lrLook.tdTagged}/${lrLook.rows}`);
-ok('김밥신청 칸은 회색 바탕 — 홀수 · 짝수 줄이 같다',
+ok('김밥신청 칸은 음영 바탕 — 홀수 · 짝수 줄이 같다',
    lrLook.odd === lrLook.even && lrLook.odd <= 0.88 && lrLook.odd >= 0.75,
    `홀 ${lrLook.odd.toFixed(3)} / 짝 ${lrLook.even.toFixed(3)}`);
 ok('다른 칸은 그보다 확실히 밝다 (흑백에서 구별된다)',
@@ -365,8 +371,16 @@ ok('다른 칸은 그보다 확실히 밝다 (흑백에서 구별된다)',
 ok('김밥신청 머리글은 진한 바탕에 흰 글씨',
    lrLook.thBg <= 0.3 && lrLook.thInk >= 0.95,
    `바탕 ${lrLook.thBg.toFixed(3)} · 글씨 ${lrLook.thInk.toFixed(3)}`);
-ok('회색 칸 안에서도 줄 구분선이 보인다 (바탕보다 진하다)',
+ok('음영 칸 안에서도 줄 구분선이 보인다 (바탕보다 진하다)',
    lrLook.rowLine <= lrLook.odd - 0.2, `선 ${lrLook.rowLine.toFixed(3)} / 바탕 ${lrLook.odd.toFixed(3)}`);
+// 컬러로 뽑아도 위화감이 없게 — 회색 · 검정이 아니라 표와 같은 남색 계열 (v138).
+// 밝기는 위 단언들이 v137 과 같은 범위로 지킨다 (흑백 모양은 그대로).
+ok('컬러: 머리글은 그 장 제목과 같은 남색', lrLook.thBgColor === lrLook.titleInk,
+   `머리글 ${lrLook.thBgColor} / 제목 ${lrLook.titleInk}`);
+ok('컬러: 바탕은 파랑 기가 있는 옅은 남색 (회색이 아니다)',
+   lrLook.bodyRgb[2] - lrLook.bodyRgb[0] >= 20, JSON.stringify(lrLook.bodyRgb));
+ok('컬러: 둘레 선에 순검정이 없다',
+   lrLook.borderColors.every(c => c !== 'rgb(0, 0, 0)'), lrLook.borderColors.join(' · '));
 ok('김밥신청 칸은 굵은 테두리로 둘러싼다',
    lrLook.left === '2px' && lrLook.right === '2px' && lrLook.lastBottom === '2px',
    `${lrLook.left} / ${lrLook.right} / 아래 ${lrLook.lastBottom}`);
@@ -377,7 +391,9 @@ const lrPrint = await lunchReqLook();
 ok('인쇄에서도 김밥신청 바탕이 남는다',
    lrPrint.adjust === 'exact' && lrPrint.odd === lrLook.odd && lrPrint.thBg === lrLook.thBg,
    `${lrPrint.adjust} · ${lrPrint.odd.toFixed(3)}`);
-// 흑백 프린터 흉내 — 사람이 눈으로 볼 사진
+// 사람이 눈으로 볼 사진 — 컬러 한 장, 흑백 프린터 흉내 한 장
+await page.locator('.pr-sheet[data-team="Y2"] .pr-page')
+  .screenshot({ path: `${SHOT}/dg-print-lunchreq-color.png` });
 await page.addStyleTag({ content: 'html.dg-bw { filter: grayscale(1); }' });
 await page.evaluate(() => document.documentElement.classList.add('dg-bw'));
 await page.locator('.pr-sheet[data-team="Y2"] .pr-page')

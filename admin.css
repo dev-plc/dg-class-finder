@@ -1550,28 +1550,37 @@ body.dark-mode .pr-data-warn { color: #fbbf24; }
 .pr-table .pr-c-wide { width: 64px; }   /* '김밥신청' 은 글자가 길다 */
 .pr-table .pr-c-memo { width: auto; }   /* 남는 폭은 여기가 먹는다 */
 /* 김밥신청 — 흑백으로 뽑아도 한눈에 띄게. 출석부의 다른 색(옅은 파랑)은 흑백에서
-   거의 흰색이 되어 이 칸만 손으로 받는다는 것이 안 보였다 (사용자 요청 2026-11).
-   그래서 색이 아니라 **명암과 굵은 테두리**로 가른다. 무채색만 쓴다 — 컬러로
-   뽑아도 흑백과 같은 모양이다.
+   거의 흰색이 되어 이 칸만 손으로 받는다는 것이 안 보였다 (사용자 요청 2026-11 · v137).
+   그래서 **명암과 굵은 테두리**로 가른다.
+
+   색은 표와 같은 남색 계열이다 (v138). v137 은 회색 · 검정이라 컬러로 뽑으면 이 칸만
+   튀었다. 흑백 프린터가 보는 것은 밝기뿐이므로 **밝기를 v137 과 같게** 맞췄다 —
+   흑백 모양은 그대로고 컬러에서는 다른 칸과 어울린다.
+     바탕   #CFDAEC  밝기 0.851  (v137 #D9D9D9 과 같다)
+     머리글 --pr-ink  밝기 0.219  (v137 #3A3A3A 0.227)
+     줄선   #7F92B5  밝기 0.567  (v137 #8C8C8C 0.549)
+   (밝기 = 0.2126R + 0.7152G + 0.0722B — tests/verify-print.mjs 와 같은 식)
+   ⚠️ 색을 바꿀 때는 이 밝기를 지킨다. 바탕이 더 밝으면 흑백에서 다시 안 보이고,
+      더 어두우면 손글씨가 묻힌다.
    ⚠️ 바탕은 줄무늬 규칙(.pr-table tbody tr:nth-child(even) td)보다 강하게 건다.
-      약하면 짝수 줄만 옅어져 띠가 끊겨 보인다. 손글씨가 읽히도록 15% 회색까지만. */
+      약하면 짝수 줄만 옅어져 띠가 끊겨 보인다. */
 .pr-table thead th.pr-lunchreq {
-    background: #3A3A3A;
+    background: var(--pr-ink);
     color: #FFFFFF;
     font-weight: 800;
-    border: 2px solid #000;
+    border: 2px solid var(--pr-ink);
 }
 .pr-table tbody tr td.pr-lunchreq,
 .pr-table tbody tr:nth-child(even) td.pr-lunchreq {
-    background: #D9D9D9;
-    border-left: 2px solid #000;
-    border-right: 2px solid #000;
-    /* 줄 구분선. 표의 옅은 파랑 선은 흑백에서 이 회색과 거의 같아져 칸 안에서
-       줄이 사라졌다 — 누구 줄에 적는지 헷갈린다. 바탕보다 진한 회색으로 긋는다. */
-    border-top: 1px solid #8C8C8C;
-    border-bottom: 1px solid #8C8C8C;
+    background: #CFDAEC;
+    border-left: 2px solid var(--pr-ink);
+    border-right: 2px solid var(--pr-ink);
+    /* 줄 구분선. 표의 옅은 파랑 선은 흑백에서 이 바탕과 거의 같아져 칸 안에서
+       줄이 사라졌다 — 누구 줄에 적는지 헷갈린다. 바탕보다 진하게 긋는다. */
+    border-top: 1px solid #7F92B5;
+    border-bottom: 1px solid #7F92B5;
 }
-.pr-table tbody tr:last-child td.pr-lunchreq { border-bottom: 2px solid #000; }
+.pr-table tbody tr:last-child td.pr-lunchreq { border-bottom: 2px solid var(--pr-ink); }
 /* 메모를 끄면 테두리 없는 채움 칸을 대신 넣는다. 안 그러면 fixed 의 성질상
    모자란 폭만큼 나머지 칸이 비례해서 늘어난다 */
 .pr-table .pr-c-fill { width: auto; border: none; background: #fff !important; }
