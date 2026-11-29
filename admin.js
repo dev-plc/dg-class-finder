@@ -47,13 +47,13 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=136';
+} from './scripts/members-data.js?v=137';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=136';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=137';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=136';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=136';
+import { matches as hangulMatches } from './scripts/hangul.js?v=137';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=137';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -2322,7 +2322,7 @@ function renderPrPreview() {
                 <td class="pr-c-mark"></td>
                 ${prCol.hw() ? `<td class="pr-c-mark">${prHwAny(m._uuid) ? '✓' : ''}</td>` : ''}
                 ${prCol.lunch() ? `<td class="pr-c-mark">${prLunchSet.has(m._uuid) ? 'O' : ''}</td>` : ''}
-                ${prCol.lunchReq() ? '<td class="pr-c-wide"></td>' : ''}
+                ${prCol.lunchReq() ? '<td class="pr-c-wide pr-lunchreq"></td>' : ''}
                 ${prCol.memo() ? '<td class="pr-c-memo"></td>' : '<td class="pr-c-fill"></td>'}
             </tr>`).join('');
 
@@ -2344,7 +2344,7 @@ function renderPrPreview() {
                                 <th class="pr-c-mark">출석</th>
                                 ${prCol.hw() ? '<th class="pr-c-mark">과제</th>' : ''}
                                 ${prCol.lunch() ? '<th class="pr-c-mark">김밥</th>' : ''}
-                                ${prCol.lunchReq() ? '<th class="pr-c-wide">김밥신청</th>' : ''}
+                                ${prCol.lunchReq() ? '<th class="pr-c-wide pr-lunchreq">김밥신청</th>' : ''}
                                 ${prCol.memo() ? '<th class="pr-c-memo">메모</th>' : '<th class="pr-c-fill"></th>'}
                             </tr>
                         </thead>

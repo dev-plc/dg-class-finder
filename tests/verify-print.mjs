@@ -62,7 +62,9 @@ const HOMEWORK = [
 const { ok, done } = makeReporter('출석부 출력');
 
 const browser = await launch();
-const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+// DG_SHOT_SCALE=2 로 돌리면 사람에게 보일 스크린샷을 2배로 찍는다 (재는 값은 CSS px 라 그대로다).
+const context = await browser.newContext({ viewport: { width: 1100, height: 900 },
+                                           deviceScaleFactor: Number(process.env.DG_SHOT_SCALE) || 1 });
 const page = await context.newPage();
 
 // 브라우저 시계를 고정한다. 관리자 화면은 GAS 를 부르지 않아서 '오늘' 을
@@ -315,6 +317,74 @@ await page.waitForTimeout(600);
 lr = await page.$eval('#prColLunchReq', el => el.checked);
 ok('2. 월 마지막 수업이면 자동으로 켜진다 (08/30)', lr === true, String(lr));
 
+// --- 김밥신청 칸은 흑백으로 뽑아도 눈에 띈다 (v137) -------------------------
+// 출석부의 다른 색(옅은 파랑)은 흑백에서 거의 흰색이 된다. 이 칸만 손으로 받는다는
+// 것이 보여야 하므로 색이 아니라 명암(회색 바탕 · 진한 머리글)과 굵은 테두리로 가른다.
+// Y2 는 12명이라 홀수 · 짝수 줄을 둘 다 본다 — 줄무늬 규칙에 지면 짝수 줄만 옅어진다.
+const lunchReqLook = () => page.$eval('.pr-sheet[data-team="Y2"]', el => {
+  const heads = [...el.querySelectorAll('thead th')].map(th => th.textContent.trim());
+  const ci = heads.indexOf('김밥신청'), ai = heads.indexOf('출석');
+  const th = el.querySelectorAll('thead th')[ci];
+  const rows = [...el.querySelectorAll('tbody tr')];
+  const td = (tr, i) => tr.querySelectorAll('td')[i];
+  // 밝기 0(검정)~1(흰색). 투명은 종이 색(흰색)으로 본다.
+  const lum = (c) => {
+    const m = (c.match(/[\d.]+/g) || []).map(Number);
+    if (m.length === 4 && m[3] === 0) return 1;
+    return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255;
+  };
+  const cs = (e) => getComputedStyle(e);
+  const cells = rows.map(tr => td(tr, ci));
+  return {
+    heads, rows: rows.length,
+    thTagged: el.querySelectorAll('thead th.pr-lunchreq').length,
+    tdTagged: el.querySelectorAll('tbody td.pr-lunchreq').length,
+    inColumn: cells.every(c => c && c.classList.contains('pr-lunchreq')),
+    thBg: lum(cs(th).backgroundColor), thInk: lum(cs(th).color),
+    odd: lum(cs(cells[0]).backgroundColor), even: lum(cs(cells[1]).backgroundColor),
+    attOdd: lum(cs(td(rows[0], ai)).backgroundColor), attEven: lum(cs(td(rows[1], ai)).backgroundColor),
+    left: cs(cells[0]).borderLeftWidth, right: cs(cells[0]).borderRightWidth,
+    lastBottom: cs(cells[cells.length - 1]).borderBottomWidth,
+    // 줄 구분선 — 바탕보다 진해야 회색 칸 안에서도 줄이 보인다
+    rowLine: lum(cs(cells[1]).borderTopColor),
+    adjust: cs(cells[0]).printColorAdjust || cs(cells[0]).webkitPrintColorAdjust || '',
+  };
+});
+const lrLook = await lunchReqLook();
+ok('김밥신청은 김밥 다음 칸이다',
+   lrLook.heads.slice(1, 6).join(',') === '이름,출석,과제,김밥,김밥신청', lrLook.heads.join(','));
+ok('김밥신청 머리글 하나 · 본문 칸은 인원 수만큼 표시가 붙는다',
+   lrLook.thTagged === 1 && lrLook.tdTagged === lrLook.rows && lrLook.rows === 12 && lrLook.inColumn,
+   `머리글 ${lrLook.thTagged} · 칸 ${lrLook.tdTagged}/${lrLook.rows}`);
+ok('김밥신청 칸은 회색 바탕 — 홀수 · 짝수 줄이 같다',
+   lrLook.odd === lrLook.even && lrLook.odd <= 0.88 && lrLook.odd >= 0.75,
+   `홀 ${lrLook.odd.toFixed(3)} / 짝 ${lrLook.even.toFixed(3)}`);
+ok('다른 칸은 그보다 확실히 밝다 (흑백에서 구별된다)',
+   lrLook.attOdd >= 0.95 && lrLook.attEven >= 0.95 && lrLook.attEven - lrLook.even >= 0.08,
+   `출석 칸 ${lrLook.attOdd.toFixed(3)} / ${lrLook.attEven.toFixed(3)}`);
+ok('김밥신청 머리글은 진한 바탕에 흰 글씨',
+   lrLook.thBg <= 0.3 && lrLook.thInk >= 0.95,
+   `바탕 ${lrLook.thBg.toFixed(3)} · 글씨 ${lrLook.thInk.toFixed(3)}`);
+ok('회색 칸 안에서도 줄 구분선이 보인다 (바탕보다 진하다)',
+   lrLook.rowLine <= lrLook.odd - 0.2, `선 ${lrLook.rowLine.toFixed(3)} / 바탕 ${lrLook.odd.toFixed(3)}`);
+ok('김밥신청 칸은 굵은 테두리로 둘러싼다',
+   lrLook.left === '2px' && lrLook.right === '2px' && lrLook.lastBottom === '2px',
+   `${lrLook.left} / ${lrLook.right} / 아래 ${lrLook.lastBottom}`);
+
+await page.emulateMedia({ media: 'print' });
+await page.waitForTimeout(200);
+const lrPrint = await lunchReqLook();
+ok('인쇄에서도 김밥신청 바탕이 남는다',
+   lrPrint.adjust === 'exact' && lrPrint.odd === lrLook.odd && lrPrint.thBg === lrLook.thBg,
+   `${lrPrint.adjust} · ${lrPrint.odd.toFixed(3)}`);
+// 흑백 프린터 흉내 — 사람이 눈으로 볼 사진
+await page.addStyleTag({ content: 'html.dg-bw { filter: grayscale(1); }' });
+await page.evaluate(() => document.documentElement.classList.add('dg-bw'));
+await page.locator('.pr-sheet[data-team="Y2"] .pr-page')
+  .screenshot({ path: `${SHOT}/dg-print-lunchreq-bw.png` });
+await page.evaluate(() => document.documentElement.classList.remove('dg-bw'));
+await page.emulateMedia({ media: 'screen' });
+
 // 사람이 끄면 그 뜻을 존중한다 — 주차를 바꿔도 되돌리지 않는다
 await page.uncheck('#prColLunchReq');
 await page.waitForTimeout(200);
@@ -322,6 +392,8 @@ await page.selectOption('#prSessionPicker', '2026-09-06');
 await page.waitForTimeout(600);
 lr = await page.$eval('#prColLunchReq', el => el.checked);
 ok('3. 사람이 끄면 주차를 바꿔도 꺼진 채로', lr === false, String(lr));
+ok('김밥신청을 끄면 강조된 칸도 없다',
+   await page.$$eval('.pr-lunchreq', els => els.length) === 0);
 
 // --- 검증 5: 장을 빼고 인쇄 -----------------------------------------------
 await page.uncheck('.pr-sheet[data-team="Y2"] .pr-pick input');
