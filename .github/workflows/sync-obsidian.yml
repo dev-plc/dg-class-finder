@@ -1,35 +1,29 @@
-name: Sync markdown to Obsidian vault
+name: Sync markdown to knowledge-base
+
+# 2026-12-20 개정
+# - Drive 직접 업로드 스텝을 뺐다. Drive(옵시디언 볼트) 반영은 Apps Script(KbToDrive.gs)가
+#   knowledge-base 를 1시간마다 당겨와서 한다. OAuth 리프레시 토큰이 7일마다 만료되던
+#   invalid_grant 문제가 원천적으로 사라진다.
+# - 기본 브랜치 push 만 미러한다. 작업 브랜치의 미완성 문서가 KB 를 덮어쓰지 않게.
+# - 같은 저장소의 실행이 겹치면 순서대로 돈다.
 
 on:
   push:
+    branches: [main]
     paths:
       - "**/*.md"
-  workflow_dispatch: {}  # 수동 실행 버튼도 사용 가능하도록
+  workflow_dispatch: {}
+
+concurrency:
+  group: kb-mirror-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
-  sync:
+  mirror:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: pip install google-api-python-client google-auth
-
-      - name: Sync markdown files to Google Drive
-        env:
-          GDRIVE_OAUTH_CLIENT_ID: ${{ secrets.GDRIVE_OAUTH_CLIENT_ID }}
-          GDRIVE_OAUTH_CLIENT_SECRET: ${{ secrets.GDRIVE_OAUTH_CLIENT_SECRET }}
-          GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
-          GDRIVE_VAULT_FOLDER_ID: ${{ secrets.GDRIVE_VAULT_FOLDER_ID }}
-          # 필요시 저장소별로 다른 하위 폴더명을 쓰고 싶으면 아래 값을 수정하세요.
-          SYNC_SUBFOLDER: "dev-notes"
-        run: python scripts/sync_repo_md_to_drive.py
 
       - name: Mirror markdown files to knowledge-base repo
         env:
