@@ -12,8 +12,8 @@
     <!-- 파비콘을 파일로 두지 않고 인라인으로. 없으면 브라우저가 /favicon.ico 를
          찾다가 404 를 콘솔에 남긴다. -->
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e293b'/%3E%3Ctext x='16' y='22' font-size='16' font-weight='700' text-anchor='middle' fill='%23e2e8f0' font-family='sans-serif'%3EDG%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="style.css?v=139">
-    <link rel="stylesheet" href="admin.css?v=139">
+    <link rel="stylesheet" href="style.css?v=140">
+    <link rel="stylesheet" href="admin.css?v=140">
 </head>
 <body class="dark-mode">
     <div class="admin-container">
@@ -293,26 +293,46 @@
                      '부분 선택' 을 눌렀을 때만 연다. -->
                 <div class="pr-picklist" id="prPickList" hidden></div>
 
-                <!-- 메모 패널. 쓰고 → 넣을 곳 · 넣을 조를 고르고 → 적용. 미리보기가 바로 바뀐다.
-                     조마다 다른 메모는 조를 바꿔 다시 적용한다. -->
+                <!-- 메모 패널. 이번 주차의 메모 목록 + 쓰는 칸.
+                     메모 하나 = 글 · 넣을 곳 · 넣을 조. 목록에서 고치면 그 메모가 든 조가 한꺼번에 바뀌고,
+                     지우면 한꺼번에 빠진다. 한 조에 메모가 여럿 들어갈 수 있다. -->
                 <div class="pr-memo-panel" id="prMemoPanel" hidden>
-                    <textarea id="prMemoText" rows="2" maxlength="100"
-                              placeholder="예: 이번 주 김밥 신청을 받아 주세요"></textarea>
                     <div class="pr-memo-opts">
-                        <span class="pr-group-label">넣을 곳</span>
-                        <label class="pr-chk"><input type="radio" name="prMemoPlace" value="note" checked> 하단 특이사항</label>
-                        <label class="pr-chk"><input type="radio" name="prMemoPlace" value="leader"> 조장 줄 메모칸</label>
+                        <span class="pr-group-label">이번 주차 메모</span>
+                        <span class="pr-memo-hint" id="prMemoListInfo"></span>
+                        <button type="button" id="prMemoImportBtn" class="att-bulk-btn pr-memo-import">지난 주차 메모 가져오기</button>
                     </div>
-                    <div class="pr-memo-opts">
-                        <span class="pr-group-label">넣을 조</span>
-                        <button type="button" id="prMemoAllBtn" class="att-bulk-btn">전체 해제</button>
-                        <span class="pr-memo-hint" id="prMemoSelCount"></span>
-                    </div>
-                    <div class="pr-memo-chips" id="prMemoChips"></div>
-                    <div class="pr-memo-actions">
-                        <span class="pr-memo-hint" id="prMemoStatus">조마다 다른 메모를 넣으려면 조를 바꿔 다시 적용하세요.</span>
-                        <button type="button" id="prMemoClearBtn" class="att-bulk-btn danger">고른 조 메모 지우기</button>
-                        <button type="button" id="prMemoApplyBtn" class="sync-btn">적용</button>
+                    <ul class="pr-memo-list" id="prMemoList"></ul>
+                    <!-- 메모가 칸에 다 안 들어가 글자를 가장 작게 줄여도 잘리는 조 -->
+                    <div class="pr-memo-warn" id="prMemoWarn" hidden></div>
+
+                    <div class="pr-memo-editor" id="prMemoEditor">
+                        <div class="pr-memo-editor-title" id="prMemoEditorTitle">새 메모</div>
+                        <textarea id="prMemoText" rows="3" maxlength="300"
+                                  placeholder="예: 이번 주 김밥 신청을 받아 주세요&#10;- 12/27 까지&#10;- 조장님께 전달"></textarea>
+                        <!-- 서식: Enter 줄바꿈 · 줄 앞 '- ' 글머리표 · **굵게**. 버튼은 고른 글자에 그 표시를 붙여 준다 -->
+                        <div class="pr-memo-opts">
+                            <button type="button" class="att-bulk-btn pr-memo-fmt" data-memo-fmt="bold"><b>굵게</b></button>
+                            <button type="button" class="att-bulk-btn pr-memo-fmt" data-memo-fmt="bullet">• 글머리표</button>
+                            <span class="pr-memo-hint">Enter 로 줄바꿈 · 줄 앞에 <code>- </code> 를 쓰면 글머리표 · <code>**글자**</code> 는 굵게</span>
+                        </div>
+                        <div class="pr-memo-opts">
+                            <span class="pr-group-label">넣을 곳</span>
+                            <label class="pr-chk"><input type="radio" name="prMemoPlace" value="note" checked> 하단 특이사항</label>
+                            <label class="pr-chk"><input type="radio" name="prMemoPlace" value="leader"> 조장 줄 메모칸</label>
+                            <span class="pr-memo-hint">조장이 없으면 부조장 줄, 둘 다 없으면 특이사항</span>
+                        </div>
+                        <div class="pr-memo-opts">
+                            <span class="pr-group-label">넣을 조</span>
+                            <button type="button" id="prMemoAllBtn" class="att-bulk-btn">전체 해제</button>
+                            <span class="pr-memo-hint" id="prMemoSelCount"></span>
+                        </div>
+                        <div class="pr-memo-chips" id="prMemoChips"></div>
+                        <div class="pr-memo-actions">
+                            <span class="pr-memo-hint" id="prMemoStatus"></span>
+                            <button type="button" id="prMemoCancelBtn" class="att-bulk-btn" hidden>고치기 취소</button>
+                            <button type="button" id="prMemoApplyBtn" class="sync-btn">메모 추가</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -366,7 +386,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin.js?v=139"></script>
+    <script type="module" src="admin.js?v=140"></script>
 </body>
 </html>
 

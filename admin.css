@@ -1495,6 +1495,54 @@ body.dark-mode .pr-data-warn { color: #fbbf24; }
 .pr-memo-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow-y: auto; }
 .pr-memo-badge { font-size: 11px; }
 
+/* 이번 주차 메모 목록 — 한 줄이 메모 하나. 고치기 · 지우기가 든 조 전체에 걸린다 */
+.pr-memo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+.pr-memo-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 8px 10px;
+    background: var(--white);
+    border: 1px solid var(--warm-beige);
+    border-radius: 10px;
+}
+.pr-memo-item.editing { border-color: var(--midnight-blue); box-shadow: 0 0 0 2px var(--midnight-blue) inset; }
+.pr-memo-item-no { font-size: 12px; font-weight: 800; color: var(--text-light); }
+.pr-memo-item-text { flex: 1 1 200px; font-size: 13px; font-weight: 700; color: var(--text-dark); overflow-wrap: anywhere; }
+.pr-memo-item-meta { font-size: 12px; font-weight: 600; color: var(--text-light); }
+.pr-memo-item-btns { display: inline-flex; gap: 6px; margin-left: auto; }
+.pr-memo-item-btns .att-bulk-btn { padding: 4px 10px; font-size: 12px; }
+.pr-memo-empty { font-size: 12px; font-weight: 600; color: var(--text-light); padding: 4px 2px; }
+.pr-memo-import { margin-left: auto; }
+.pr-memo-import[hidden] { display: none; }
+/* 쓰는 칸. 목록과 나눠 보이게 위에 선을 긋고, 고치는 중이면 테두리로 티를 낸다 */
+.pr-memo-editor { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--warm-beige); }
+.pr-memo-editor.editing { padding: 8px; border: 2px solid var(--midnight-blue); border-radius: 10px; }
+.pr-memo-editor-title { font-size: 13px; font-weight: 800; color: var(--text-dark); }
+#prMemoCancelBtn[hidden] { display: none; }
+/* 조장 줄에 메모가 여럿이면 한 줄씩 */
+.pr-memo-text + .pr-memo-text { margin-top: 1mm; }
+/* 조장 줄 칸은 줄 높이를 넘지 않는다 — 넘치면 표가 길어져 종이가 두 장이 된다 */
+.pr-memo-box { max-height: calc(var(--pr-row, 8mm) - 1mm); overflow: hidden; }
+/* 메모 서식 (prMemoHtml). 줄은 <br> 로 나누고, 글머리표 줄은 둘째 줄부터 들여 쓴다 */
+.pr-ml-li { display: inline-block; padding-left: calc(1em + var(--pr-ml-ind, 0) * 0.5em); text-indent: -1em; }
+.pr-memo-item-text .pr-ml-li { text-indent: -1em; }
+.pr-memo-fmt { padding: 4px 10px; font-size: 12px; }
+.pr-memo-hint code { font-size: 11px; padding: 0 3px; border-radius: 4px; background: var(--white); }
+.pr-memo-warn[hidden] { display: none; }
+/* 모양은 .pr-data-warn 과 같게. 클래스를 같이 쓰면 과제 안내 경고를 세는 곳이 이것까지 센다 */
+.pr-memo-warn {
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    color: #92400e;
+    background: rgba(245, 158, 11, 0.16);
+    border-radius: 8px;
+}
+body.dark-mode .pr-memo-warn { color: #fbbf24; }
+
 /* 종이 위의 메모. 특이사항은 조 전체에, 조장 줄은 조장에게 하는 말이다 */
 .pr-note-text {
     margin-top: 1mm;
@@ -1677,6 +1725,7 @@ body.dark-mode .pr-data-warn { color: #fbbf24; }
 /* 특이사항 — 표에서 떼어 낸 상자. 표 안의 줄로 두면 사람마다 적는 칸으로 읽힌다 */
 .pr-note {
     height: var(--pr-note, 12mm);
+    overflow: hidden;           /* 메모가 넘쳐도 상자 밖 · 다음 장으로 삐져나가지 않게 (prFitMemos 가 글자를 줄인다) */
     margin-top: 3mm;            /* admin.js 의 PR_NOTE_GAP_MM 과 같아야 한다 */
     padding: 1.5mm 3mm;
     border: 1px solid var(--pr-line);

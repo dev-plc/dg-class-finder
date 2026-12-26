@@ -180,7 +180,7 @@ const memoCtrl = await ctrlSizes();
 const memoScroll = await page.evaluate(() =>
   document.documentElement.scrollWidth - document.documentElement.clientWidth);
 ok('메모 패널을 열어도 버튼이 세로로 안 쪼개진다',
-   memoCtrl.some(c => c.text.startsWith('적용')) && memoCtrl.every(c => c.h < c.w),
+   memoCtrl.some(c => c.text.startsWith('메모 추가')) && memoCtrl.every(c => c.h < c.w),
    memoCtrl.filter(c => c.h >= c.w).map(c => `${c.text} ${c.w}×${c.h}`).join(' · ') || `모두 정상 (${memoCtrl.length}개)`);
 ok('메모 패널을 열어도 가로로 밀리지 않는다', memoScroll <= 1, `${memoScroll}px`);
 // 조작부는 화면에 붙어 있다. 화면보다 길면 넘친 아래쪽에 손이 안 닿는다 — 화면 높이로 막고 안에서 넘긴다.

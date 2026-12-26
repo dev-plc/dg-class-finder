@@ -1400,19 +1400,31 @@ await page.waitForTimeout(400);
 ok('가운데를 빼도 종이 수가 맞는다', await pdfPages() === await liveCount(),
    `${await pdfPages()}쪽 / ${await liveCount()}장`);
 
-// --- 출석부 메모 (v139) ----------------------------------------------------
+// --- 출석부 메모 (v139 · v140) ---------------------------------------------
 //
-// 인쇄처럼 조를 골라(전체 · 부분) 메모를 넣는다. 넣을 곳은 하단 특이사항 또는 조장 줄 메모칸.
-// 조마다 다른 메모를 넣을 수 있고, 주차별로 기억한다.
+// 주차마다 메모 목록. 메모 하나 = 글 · 넣을 곳 · 넣을 조. 목록에서 고치면 든 조가 한꺼번에 바뀌고,
+// 지우면 한꺼번에 빠진다. 한 조에 메모가 여럿. 조장 줄은 조장 → 부조장 → 특이사항.
+// 줄바꿈 · 글머리표 · 굵게. 칸을 넘치면 글자를 줄여 맞추고, 그래도 넘치면 경고.
+//
+// 삭제는 confirm 을 띄운다. 맨 위의 dialog 처리는 늘 '취소' 라, 여기서만 바꿔 끼운다.
+page.removeAllListeners('dialog');
+let acceptDialog = false;
+page.on('dialog', d => { dialogs.push(d.message()); (acceptDialog ? d.accept() : d.dismiss()).catch(() => {}); });
+
+const prOpen = async () => {
+  await page.waitForFunction(() => document.querySelectorAll('.team-card').length > 0, null, { timeout: 20000 });
+  await page.click('.tab-btn[data-tab="print"]');
+  await page.waitForSelector('.pr-sheet', { timeout: 15000 });
+  await page.waitForTimeout(400);
+};
 await page.evaluate(() => {
   localStorage.removeItem('dg_admin_print_memo_v1');
+  localStorage.removeItem('dg_admin_print_memo_v2');
   localStorage.removeItem('dg_admin_print_skip_v1');
 });
 await page.reload({ waitUntil: 'load' });
-await page.waitForFunction(() => document.querySelectorAll('.team-card').length > 0, null, { timeout: 20000 });
-await page.click('.tab-btn[data-tab="print"]');
-await page.waitForSelector('.pr-sheet', { timeout: 15000 });
-await page.waitForTimeout(400);
+await prOpen();
+const memoWeek = await page.$eval('#prSessionPicker', el => el.value);
 
 const memoState = () => page.evaluate(() => {
   const panel = document.getElementById('prMemoPanel');
@@ -1420,168 +1432,331 @@ const memoState = () => page.evaluate(() => {
     open: !panel.hidden,
     btn: document.getElementById('prMemoToggleBtn').textContent.trim(),
     count: document.getElementById('prMemoCount').textContent.trim(),
+    items: [...document.querySelectorAll('#prMemoList .pr-memo-item')].map(li => ({
+      id: li.dataset.memoId, text: li.querySelector('.pr-memo-item-text').innerText.trim(),
+      meta: li.querySelector('.pr-memo-item-meta').textContent.trim(), editing: li.classList.contains('editing') })),
+    empty: !!document.querySelector('#prMemoList .pr-memo-empty'),
     chips: [...document.querySelectorAll('#prMemoChips input')].map(i => ({ team: i.dataset.memoTeam, on: i.checked,
-      badge: !!i.closest('label').querySelector('.pr-memo-badge') })),
+      badge: i.closest('label').querySelector('.pr-memo-badge')?.textContent.trim() || '' })),
+    title: document.getElementById('prMemoEditorTitle').textContent.trim(),
+    apply: document.getElementById('prMemoApplyBtn').textContent.trim(),
+    cancelShown: !document.getElementById('prMemoCancelBtn').hidden,
     status: document.getElementById('prMemoStatus').textContent.trim(),
+    importShown: !document.getElementById('prMemoImportBtn').hidden,
+    importText: document.getElementById('prMemoImportBtn').textContent.trim(),
+    warn: document.getElementById('prMemoWarn').hidden ? '' : document.getElementById('prMemoWarn').textContent.trim(),
   };
 });
+// 장 위의 메모 — 특이사항 글(여럿) · 조장(또는 부조장) 줄 메모(여럿) · 그 줄의 역할
 const sheetMemo = (team) => page.$eval(`.pr-sheet[data-team="${team}"]`, el => {
-  const leaderRow = [...el.querySelectorAll('tbody tr')].find(tr => (tr.querySelector('.pr-role')?.textContent || '').trim() === '조장');
+  const rows = [...el.querySelectorAll('tbody tr')];
+  const memoRow = rows.find(tr => tr.querySelector('.pr-memo-text'));
   return {
-    note: el.querySelector('.pr-note .pr-note-text')?.textContent || '',
+    notes: [...el.querySelectorAll('.pr-note .pr-note-text')].map(n => n.innerText.trim()),
     noteHtml: el.querySelector('.pr-note')?.innerHTML || '',
-    leader: leaderRow?.querySelector('.pr-memo-text')?.textContent || '',
-    leaderCell: leaderRow?.querySelector('.pr-memo-text')?.closest('td')?.className || '',
-    others: [...el.querySelectorAll('tbody tr')].filter(tr => tr !== leaderRow && tr.querySelector('.pr-memo-text')).length,
+    leader: memoRow ? [...memoRow.querySelectorAll('.pr-memo-text')].map(n => n.innerText.trim()) : [],
+    leaderRole: memoRow ? (memoRow.querySelector('.pr-role')?.textContent || '').trim() : '',
+    leaderRowNo: memoRow ? rows.indexOf(memoRow) : -1,
+    leaderCell: memoRow?.querySelector('.pr-memo-text')?.closest('td')?.className || '',
+    memoRows: rows.filter(tr => tr.querySelector('.pr-memo-text')).length,
   };
 });
+const pickOnly = async (teams) => {
+  if ((await page.$eval('#prMemoAllBtn', el => el.textContent.trim())) === '전체 선택') await page.click('#prMemoAllBtn');
+  await page.click('#prMemoAllBtn');                         // 전체 해제
+  for (const t of teams) await page.check(`#prMemoChips input[data-memo-team="${t}"]`);
+};
+const pickAll = async () => {
+  if ((await page.$eval('#prMemoAllBtn', el => el.textContent.trim())) === '전체 선택') await page.click('#prMemoAllBtn');
+};
+const addMemo = async (text, place, teams) => {
+  await page.fill('#prMemoText', text);
+  await page.check(`input[name="prMemoPlace"][value="${place}"]`);
+  if (teams === 'all') await pickAll(); else await pickOnly(teams);
+  await page.click('#prMemoApplyBtn');
+  await page.waitForTimeout(300);
+};
+const itemBtn = (n, act) => page.click(`#prMemoList .pr-memo-item:nth-child(${n}) [data-memo-act="${act}"]`);
 
+// 1) v139 저장분(조마다 한 줄)을 목록으로 옮긴다 — 같은 글 · 같은 곳끼리 하나로
+await page.evaluate((w) => {
+  localStorage.setItem('dg_admin_print_memo_v1', JSON.stringify({ [w]: {
+    Y1: { text: '옛 메모', place: 'note' }, Y2: { text: '옛 메모', place: 'note' },
+    C1: { text: '옛 조장 메모', place: 'leader' } } }));
+}, memoWeek);
+await page.reload({ waitUntil: 'load' });
+await prOpen();
+const mig = await page.evaluate(() => ({
+  v1: localStorage.getItem('dg_admin_print_memo_v1'),
+  v2: JSON.parse(localStorage.getItem('dg_admin_print_memo_v2') || '{}'),
+}));
+const migList = Object.values(mig.v2)[0] || [];
+ok('v139 저장분을 목록으로 옮긴다 (같은 글끼리 하나 · 2개)',
+   migList.length === 2 && migList.find(m => m.text === '옛 메모')?.teams.join(',') === 'Y1,Y2', JSON.stringify(migList));
+ok('옮긴 뒤 옛 저장분은 지운다', mig.v1 === null);
+ok('옮긴 메모가 장에 그대로 나온다',
+   (await sheetMemo('Y2')).notes.join() === '옛 메모' && (await sheetMemo('C1')).leader.join() === '옛 조장 메모');
+
+// 2) 패널 · 목록
 const m0 = await memoState();
-ok('메모 패널은 접힌 채로 시작한다', !m0.open && /메모 넣기/.test(m0.btn), JSON.stringify(m0));
+ok('메모 패널은 접힌 채로 시작한다', !m0.open && /메모 넣기/.test(m0.btn), m0.btn);
+ok('조작부에 메모 수 · 조 수', m0.count === '메모 2개 · 3개 조', m0.count);
 await page.click('#prMemoToggleBtn');
 await page.waitForTimeout(200);
 const m1 = await memoState();
 const teamSheets = await page.$$eval('.pr-sheet', els => els.map(e => e.dataset.team).filter(t => !t.startsWith('__')));
-ok('펼치면 조마다 칩 하나 · 처음엔 전체 선택', m1.open && m1.chips.length === teamSheets.length && m1.chips.every(c => c.on),
-   `${m1.chips.length}개 / 조 ${teamSheets.length}개`);
-ok("열린 동안 버튼은 '메모 닫기'", /메모 닫기/.test(m1.btn), m1.btn);
+ok('펼치면 이번 주차 메모 목록이 나온다', m1.items.length === 2 && m1.items[0].text === '옛 메모',
+   JSON.stringify(m1.items));
+ok("목록에 넣을 곳 · 조가 보인다", m1.items[0].meta === '특이사항 · Y1, Y2' && m1.items[1].meta === '조장 줄 · C1',
+   m1.items.map(i => i.meta).join(' | '));
+ok('쓰는 칸은 새 메모 · 처음엔 전체 선택', m1.title === '새 메모' && m1.apply === '메모 추가'
+   && m1.chips.length === teamSheets.length && m1.chips.every(c => c.on), `${m1.title} · ${m1.apply}`);
 
-const [tA, tB, tC] = m1.chips.map(c => c.team);
-await page.click('#prMemoAllBtn');                           // 전체 해제
-await page.waitForTimeout(150);
-ok('전체 해제하면 하나도 안 골라진다', (await memoState()).chips.every(c => !c.on));
-await page.check(`#prMemoChips input[data-memo-team="${tA}"]`);
-await page.check(`#prMemoChips input[data-memo-team="${tB}"]`);
-await page.fill('#prMemoText', '이번 주 김밥 신청을 받아 주세요');
-await page.check('input[name="prMemoPlace"][value="note"]');
-await page.click('#prMemoApplyBtn');
+// 3) 삭제 — 묻고, 취소하면 그대로, 확인하면 든 조 전체에서 빠진다
+dialogs.length = 0;
+acceptDialog = false;
+await itemBtn(1, 'delete');
+await page.waitForTimeout(200);
+ok('삭제는 몇 개 조에서 지우는지 묻는다', /2개 조에서 한꺼번에 지웁니다/.test(dialogs[0] || ''), dialogs[0]);
+ok('취소하면 그대로', (await memoState()).items.length === 2 && (await sheetMemo('Y1')).notes.length === 1);
+acceptDialog = true;
+await itemBtn(1, 'delete');
 await page.waitForTimeout(300);
-const aMemo = await sheetMemo(tA), bMemo = await sheetMemo(tB), cMemo = await sheetMemo(tC);
-ok('고른 두 조의 하단 특이사항에 들어간다',
-   aMemo.note === '이번 주 김밥 신청을 받아 주세요' && bMemo.note === aMemo.note, `${aMemo.note} / ${bMemo.note}`);
-ok('고르지 않은 조에는 안 들어간다', !cMemo.note && !cMemo.leader, JSON.stringify(cMemo));
-ok("특이사항 이름표는 그대로 남는다", /특이사항/.test(aMemo.noteHtml));
+await itemBtn(1, 'delete');
+await page.waitForTimeout(300);
+acceptDialog = false;
 const m2 = await memoState();
-ok('메모 든 조 수를 보여 준다', m2.count === '메모 든 조 2개', m2.count);
-ok('메모가 든 조 칩에 📝', m2.chips.filter(c => c.badge).map(c => c.team).join(',') === [tA, tB].join(','),
-   m2.chips.filter(c => c.badge).map(c => c.team).join(','));
-ok('무엇을 했는지 알려 준다', /2개 조의 하단 특이사항에 넣었습니다/.test(m2.status), m2.status);
+ok('확인하면 든 조 전체에서 빠진다', m2.empty && !(await sheetMemo('Y1')).notes.length && !(await sheetMemo('Y2')).notes.length
+   && !(await sheetMemo('C1')).leader.length, JSON.stringify(m2.items));
+ok('메모가 없으면 조작부 수도 비운다', m2.count === '', m2.count);
 
-// 조장 줄 메모칸 — 다른 조에 다른 메모
-await page.click('#prMemoAllBtn');                           // 2개만 골라져 있으니 → 전체 선택
-await page.click('#prMemoAllBtn');                           // → 전체 해제
-await page.check(`#prMemoChips input[data-memo-team="${tC}"]`);
-await page.fill('#prMemoText', '조장님: <b>출석</b> 확인 부탁드립니다');
-await page.check('input[name="prMemoPlace"][value="leader"]');
+// 4) 줄바꿈 · 글머리표 · 굵게 — 전체 조 특이사항에
+const h0Y2 = await page.$eval('.pr-sheet[data-team="Y2"] .pr-page', el => Math.round(el.getBoundingClientRect().height));
+const MULTI = '김밥 신청 받아 주세요\n- 12/27 까지\n- **조장님**께 전달';
+await addMemo(MULTI, 'note', 'all');
+const allNotes = await page.$$eval('.pr-sheet', els => els.filter(e => !e.dataset.team.startsWith('__'))
+  .map(e => e.querySelectorAll('.pr-note .pr-note-text').length));
+ok('전체 선택이면 모든 조 특이사항에', allNotes.every(n => n === 1), allNotes.join(','));
+const fmt = await page.$eval('.pr-sheet[data-team="Y1"] .pr-note-text', el => ({
+  lines: el.innerText.split('\n').map(s => s.trim()),
+  br: el.querySelectorAll('br').length,
+  li: el.querySelectorAll('.pr-ml-li').length,
+  bold: el.querySelector('b')?.textContent || '',
+  h: el.getBoundingClientRect().height,
+  lh: parseFloat(getComputedStyle(el).lineHeight),
+}));
+ok('줄바꿈이 그대로 — 세 줄', fmt.lines.length === 3 && fmt.br === 2 && fmt.h > fmt.lh * 2.5, JSON.stringify(fmt));
+ok("줄 앞 '- ' 는 글머리표 (•)", fmt.li === 2 && fmt.lines[1] === '• 12/27 까지', fmt.lines.join(' / '));
+ok('**글자** 는 굵게', fmt.bold === '조장님', fmt.bold);
+// CSS 의 white-space 가 안 걸려도 줄이 나뉘어야 한다 (v139 는 그것 하나에 기대다 한 줄로 붙었다)
+const noCss = await page.$eval('.pr-sheet[data-team="Y1"] .pr-note-text', el => {
+  el.style.whiteSpace = 'normal';
+  const n = el.innerText.split('\n').length;
+  el.style.whiteSpace = '';
+  return n;
+});
+ok('white-space 규칙이 없어도 줄이 나뉜다 (<br>)', noCss === 3, `${noCss}줄`);
+// 특이사항 상자는 줄 높이를 먼저 정하고 남는 자리(최소 12mm)였다. 12명 조는 12mm 라 두 줄 남짓에서
+// 잘렸다 — 메모가 있으면 상자를 키우고 줄을 낮춘다. 장 높이는 그대로.
+const box = await page.$eval('.pr-sheet[data-team="Y2"]', el => {
+  const n = el.querySelector('.pr-note');
+  return { noteH: n.getBoundingClientRect().height, scroll: n.scrollHeight, client: n.clientHeight,
+           over: n.classList.contains('pr-memo-overflow'),
+           font: parseFloat(getComputedStyle(n.querySelector('.pr-note-text')).fontSize),
+           pageH: Math.round(el.querySelector('.pr-page').getBoundingClientRect().height),
+           rowH: el.querySelector('tbody tr').getBoundingClientRect().height };
+});
+ok('여러 줄 특이사항은 상자를 키워 잘리지 않는다 (12명 조)', !box.over && box.scroll <= box.client + 1 && box.font === 12,
+   JSON.stringify(box));
+ok('메모 때문에 장이 길어지지 않는다', box.pageH === h0Y2, `${h0Y2} → ${box.pageH}`);
+ok('목록 줄에도 줄바꿈이 보인다', (await memoState()).items[0].text.split('\n').length === 3,
+   JSON.stringify((await memoState()).items[0].text));
+
+// 5) 조장 줄 메모 — 다른 조 몇 개에만. 한 조에 메모가 여럿 쌓인다
+const [tA, tB, tC] = teamSheets;
+await addMemo('결석자 연락 부탁', 'leader', [tA, tC]);
+const a5 = await sheetMemo(tA), b5 = await sheetMemo(tB);
+ok('조장 줄 메모칸에 들어간다', a5.leader.join() === '결석자 연락 부탁' && a5.leaderRole === '조장'
+   && a5.leaderCell.includes('pr-c-memo'), JSON.stringify(a5));
+ok('한 조에 메모 둘 (특이사항 + 조장 줄)', a5.notes.length === 1 && a5.leader.length === 1);
+ok('고르지 않은 조에는 조장 줄 메모가 없다', !b5.leader.length && b5.notes.length === 1, JSON.stringify(b5));
+const m5 = await memoState();
+ok('목록에 2개 · 칩에 메모 수', m5.items.length === 2 && m5.chips.find(c => c.team === tA).badge === '📝2'
+   && m5.chips.find(c => c.team === tB).badge === '📝', JSON.stringify(m5.chips.slice(0, 3)));
+
+// 같은 글 · 같은 곳을 또 추가하면 목록에 새 줄 대신 그 메모에 조를 더한다
+await addMemo('결석자 연락 부탁', 'leader', [tB]);
+const m5b = await memoState();
+ok('같은 메모를 또 추가하면 조만 더한다 (목록은 그대로 2개)', m5b.items.length === 2
+   && m5b.items[1].meta === `조장 줄 · ${tA}, ${tB}, ${tC}`, m5b.items.map(i => i.meta).join(' | '));
+ok('그렇게 했다고 알린다', /같은 메모가 있어 1개 조를 더했습니다/.test(m5b.status), m5b.status);
+
+// 6) 수정 — 고르면 쓰는 칸에 불러오고, 저장하면 든 조가 한꺼번에 바뀐다
+await itemBtn(2, 'edit');
+await page.waitForTimeout(200);
+const e6 = await memoState();
+ok('수정을 누르면 그 메모를 불러온다', (await page.$eval('#prMemoText', el => el.value)) === '결석자 연락 부탁'
+   && (await page.$eval('input[name="prMemoPlace"][value="leader"]', el => el.checked)));
+ok('그 메모가 든 조가 골라진다', e6.chips.filter(c => c.on).map(c => c.team).join(',') === [tA, tB, tC].join(','),
+   e6.chips.filter(c => c.on).map(c => c.team).join(','));
+ok("쓰는 칸이 '고치기' 로 바뀐다", /2번 메모 고치기/.test(e6.title) && e6.apply === '고친 내용 저장' && e6.cancelShown
+   && e6.items[1].editing, `${e6.title} · ${e6.apply}`);
+await page.fill('#prMemoText', '결석자 전화 부탁\n- 이번 주 안에');
+await page.uncheck(`#prMemoChips input[data-memo-team="${tC}"]`);
 await page.click('#prMemoApplyBtn');
 await page.waitForTimeout(300);
-const cMemo2 = await sheetMemo(tC);
-ok('조장 줄 메모칸에 들어간다', cMemo2.leader === '조장님: <b>출석</b> 확인 부탁드립니다' && cMemo2.leaderCell.includes('pr-c-memo'),
-   JSON.stringify(cMemo2));
-ok('조장 줄일 때는 특이사항 · 다른 줄에 안 들어간다', !cMemo2.note && cMemo2.others === 0, JSON.stringify(cMemo2));
-ok('HTML 은 글자 그대로 나온다 (태그로 안 읽는다)',
-   await page.$eval(`.pr-sheet[data-team="${tC}"] .pr-memo-text`, el => el.querySelector('b') === null && el.innerHTML.includes('&lt;b&gt;')));
-ok('앞서 넣은 다른 조의 메모는 그대로', (await sheetMemo(tA)).note === '이번 주 김밥 신청을 받아 주세요');
+const a6 = await sheetMemo(tA), b6 = await sheetMemo(tB), c6 = await sheetMemo(tC);
+ok('고치면 든 조 전체가 한꺼번에 바뀐다', a6.leader.join() === '결석자 전화 부탁\n• 이번 주 안에'
+   && b6.leader.join() === a6.leader.join(), JSON.stringify([a6.leader, b6.leader]));
+ok('고칠 때 뺀 조에서는 빠진다', !c6.leader.length, JSON.stringify(c6));
+ok('특이사항 메모는 그대로', a6.notes.length === 1 && c6.notes.length === 1);
+const m6 = await memoState();
+ok('저장하면 새 메모 쓰기로 돌아간다', m6.title === '새 메모' && m6.apply === '메모 추가' && !m6.cancelShown
+   && (await page.$eval('#prMemoText', el => el.value)) === '', `${m6.title} · ${m6.apply}`);
+ok('목록도 고친 대로', m6.items[1].meta === `조장 줄 · ${tA}, ${tB}`, m6.items[1].meta);
 
-// 메모 칸을 꺼도 조장 줄 메모는 남는다 (빈 채움 칸에 적는다)
-await page.uncheck('#prColMemo');
-await page.waitForTimeout(300);
-const cOff = await sheetMemo(tC);
-ok('메모 칸을 꺼도 조장 줄 메모는 보인다', cOff.leader && cOff.leaderCell.includes('pr-c-fill'), JSON.stringify(cOff));
-await page.check('#prColMemo');
-await page.waitForTimeout(300);
-
-// 한 조만 고르면 그 조의 메모를 불러온다 (고치려고 고른 것이다)
-await page.uncheck(`#prMemoChips input[data-memo-team="${tC}"]`);
-await page.check(`#prMemoChips input[data-memo-team="${tA}"]`);
+await itemBtn(1, 'edit');
 await page.waitForTimeout(150);
-ok('한 조만 고르면 그 조의 메모 · 넣을 곳을 불러온다',
-   (await page.$eval('#prMemoText', el => el.value)) === '이번 주 김밥 신청을 받아 주세요'
-   && (await page.$eval('input[name="prMemoPlace"][value="note"]', el => el.checked)));
-await page.click('#prMemoClearBtn');
-await page.waitForTimeout(300);
-ok('고른 조 메모 지우기', !(await sheetMemo(tA)).note && (await sheetMemo(tB)).note, `${(await sheetMemo(tA)).note} / ${(await sheetMemo(tB)).note}`);
-ok('지운 뒤 메모 든 조 1개 줄어든다', (await memoState()).count === '메모 든 조 2개', (await memoState()).count);
+await page.click('#prMemoCancelBtn');
+await page.waitForTimeout(150);
+const m6b = await memoState();
+ok('고치기 취소', m6b.title === '새 메모' && !m6b.items.some(i => i.editing)
+   && (await page.$eval('#prMemoText', el => el.value)) === '');
 
-// 주차별 기억 — 새로고침해도 남고, 주차를 바꾸면 그 주차의 메모로 바뀐다
-const memoWeek = await page.$eval('#prSessionPicker', el => el.value);
-// 다음 검증을 위해 '여1' 의 첫 줄을 부조장, 둘째 줄을 조장으로 바꿔 둔다 (시트 순서로 부조장이 위).
-// 실제 시트 역할 값은 '조장' · '부조장' 둘이다 (2026-12 확인).
+// 7) 특이사항 메모를 한꺼번에 지운다 — 전체 조에서 빠지고 조장 줄 메모는 남는다
+acceptDialog = true;
+await itemBtn(1, 'delete');
+await page.waitForTimeout(300);
+acceptDialog = false;
+const left7 = await page.$$eval('.pr-sheet .pr-note .pr-note-text', els => els.length);
+ok('한꺼번에 삭제 — 모든 조의 특이사항 메모가 빠진다', left7 === 0, `${left7}개 남음`);
+ok('다른 메모(조장 줄)는 남는다', (await sheetMemo(tA)).leader.length === 1 && (await memoState()).items.length === 1);
+ok('메모 칸을 꺼도 조장 줄 메모는 보인다', await (async () => {
+  await page.uncheck('#prColMemo'); await page.waitForTimeout(300);
+  const r = (await sheetMemo(tA)).leaderCell.includes('pr-c-fill') && (await sheetMemo(tA)).leader.length === 1;
+  await page.check('#prColMemo'); await page.waitForTimeout(300);
+  return r;
+})());
+ok('HTML 은 글자 그대로 (태그로 안 읽는다)', await (async () => {
+  await addMemo('<b>굵게?</b> **진짜 굵게**', 'note', [tB]);
+  return page.$eval(`.pr-sheet[data-team="${tB}"] .pr-note-text`, el =>
+    el.innerHTML.includes('&lt;b&gt;') && el.querySelectorAll('b').length === 1 && el.querySelector('b').textContent === '진짜 굵게');
+})());
+
+// 8) 서식 버튼
+await page.fill('#prMemoText', '첫 줄\n둘째 줄');
+await page.$eval('#prMemoText', el => el.setSelectionRange(0, el.value.length));
+await page.click('[data-memo-fmt="bullet"]');
+ok('글머리표 버튼 — 고른 줄마다 앞에 - ', (await page.$eval('#prMemoText', el => el.value)) === '- 첫 줄\n- 둘째 줄',
+   JSON.stringify(await page.$eval('#prMemoText', el => el.value)));
+await page.$eval('#prMemoText', el => el.setSelectionRange(0, el.value.length));
+await page.click('[data-memo-fmt="bullet"]');
+ok('다시 누르면 글머리표를 뗀다', (await page.$eval('#prMemoText', el => el.value)) === '첫 줄\n둘째 줄');
+await page.$eval('#prMemoText', el => el.setSelectionRange(4, 6));     // '둘째'
+await page.click('[data-memo-fmt="bold"]');
+ok('굵게 버튼 — 고른 글자를 **…** 로', (await page.$eval('#prMemoText', el => el.value)) === '첫 줄\n**둘째** 줄',
+   JSON.stringify(await page.$eval('#prMemoText', el => el.value)));
+await page.fill('#prMemoText', '');
+
+// 9) 칸에 맞추기 — 여러 줄 메모가 넘쳐도 장이 길어지지 않는다
+const bigTeam = 'O1';                                       // 25명 — 줄이 가장 낮다
+const pageH = () => page.$eval(`.pr-sheet[data-team="${bigTeam}"] .pr-page`, el => Math.round(el.getBoundingClientRect().height));
+const h0 = await pageH();
+await addMemo('조장님께\n- 결석자 연락\n- 김밥 확인', 'leader', [bigTeam]);
+const fit = await page.$eval(`.pr-sheet[data-team="${bigTeam}"] .pr-memo-box`, el => ({
+  font: parseFloat(getComputedStyle(el.querySelector('.pr-memo-text')).fontSize),
+  over: el.scrollHeight > el.clientHeight + 1,
+  rowH: Math.round(el.closest('tr').getBoundingClientRect().height),
+  otherH: Math.round(el.closest('tr').nextElementSibling.getBoundingClientRect().height),
+}));
+ok('조장 줄 메모가 길어도 줄 높이는 그대로', Math.abs(fit.rowH - fit.otherH) <= 1, `${fit.rowH} vs ${fit.otherH}`);
+ok('넘치면 글자를 줄여 맞춘다 (세 줄이 낮은 줄에 들어간다)', fit.font < 10 && !fit.over, `${fit.font}px · 넘침 ${fit.over} · 줄 ${fit.rowH}px`);
+const LONG = Array.from({ length: 14 }, (_, i) => `- ${i + 1}번째 안내 사항입니다`).join('\n');
+await addMemo(LONG, 'note', [bigTeam]);
+ok('특이사항이 넘쳐도 장 높이는 그대로', await pageH() === h0, `${h0} → ${await pageH()}`);
+const w9 = await memoState();
+ok('가장 작게 해도 넘치면 어느 조인지 경고', w9.warn.includes(bigTeam) && /잘립니다/.test(w9.warn), w9.warn);
+ok('경고 난 칸에 표시', await page.$eval(`.pr-sheet[data-team="${bigTeam}"] .pr-note`, el => el.classList.contains('pr-memo-overflow')));
+const longItem = (await memoState()).items.findIndex(i => i.text.startsWith('• 1번째'));
+acceptDialog = true;
+await itemBtn(longItem + 1, 'delete');
+await page.waitForTimeout(300);
+acceptDialog = false;
+ok('줄이면(지우면) 경고가 사라진다', (await memoState()).warn === '', (await memoState()).warn);
+
+// 10) 부조장 — 조장이 없으면 부조장 줄, 부조장이 위에 있어도 조장이 있으면 조장 줄, 둘 다 없으면 특이사항
 const yeo = MEMBERS.filter(m => m.team === '여1');
-yeo[0].role = '부조장';
-yeo[1].role = '조장';
-await page.reload({ waitUntil: 'load' });
-await page.waitForFunction(() => document.querySelectorAll('.team-card').length > 0, null, { timeout: 20000 });
-await page.click('.tab-btn[data-tab="print"]');
-await page.waitForSelector('.pr-sheet', { timeout: 15000 });
-await page.waitForTimeout(400);
-ok('새로고침해도 이 주차의 메모가 남는다',
-   (await sheetMemo(tC)).leader && (await sheetMemo(tB)).note && (await memoState()).count === '메모 든 조 2개',
+const leadCase = async (roles) => {
+  roles.forEach((r, i) => { yeo[i].role = r; });
+  await page.reload({ waitUntil: 'load' });
+  await prOpen();
+  return sheetMemo('여1');
+};
+await addMemo('조장 확인', 'leader', ['여1']);
+let y = await leadCase(['부조장', '조장', '조원', '조원']);
+ok('부조장이 위에 있어도 조장이 있으면 조장 줄', y.leaderRole === '조장' && y.leaderRowNo === 1 && y.memoRows === 1,
+   JSON.stringify(y));
+y = await leadCase(['조원', '부조장', '조원', '조원']);
+ok('조장이 없으면 부조장 줄에', y.leaderRole === '부조장' && y.leaderRowNo === 1 && y.leader.join() === '조장 확인'
+   && !y.notes.length, JSON.stringify(y));
+y = await leadCase(['조원', '조원', '조원', '조원']);
+ok('조장 · 부조장이 다 없으면 특이사항으로', y.notes.join() === '조장 확인' && !y.memoRows, JSON.stringify(y));
+await leadCase(['조장', '조원', '조원', '조원']);
+
+// 11) 주차별 기억 · 새로고침 · 지난 주차에서 가져오기
+ok('새로고침해도 이 주차의 메모가 남는다', (await sheetMemo(tA)).leader.length === 1 && (await memoState()).count.startsWith('메모 '),
    (await memoState()).count);
-const otherWeek = await page.$$eval('#prSessionPicker option', (els, cur) => els.map(e => e.value).find(v => v !== cur), memoWeek);
+const memosHere = (await page.evaluate((w) => JSON.parse(localStorage.getItem('dg_admin_print_memo_v2'))[w].length, memoWeek));
+const otherWeek = await page.$$eval('#prSessionPicker option', (els, cur) => els.map(e => e.value).find(v => v > cur) || els.map(e => e.value).find(v => v !== cur), memoWeek);
 await page.selectOption('#prSessionPicker', otherWeek);
 await page.waitForTimeout(700);
-ok('다른 주차에는 메모가 없다', !(await sheetMemo(tB)).note && !(await sheetMemo(tC)).leader && !(await memoState()).count,
-   `${otherWeek} · ${(await memoState()).count}`);
+if (!(await memoState()).open) await page.click('#prMemoToggleBtn');
+const w11 = await memoState();
+ok('다른 주차에는 메모가 없다', w11.empty && !w11.count && !(await sheetMemo(tA)).leader.length, `${otherWeek} · ${w11.count}`);
+ok('지난 주차 메모 가져오기 버튼 (날짜 · 수)', w11.importShown
+   && w11.importText.includes(memoWeek.slice(5).replace('-', '/')) && w11.importText.includes(`${memosHere}개`), w11.importText);
+await page.click('#prMemoImportBtn');
+await page.waitForTimeout(300);
+const w11b = await memoState();
+ok('가져오면 이번 주차에 같은 목록이 생긴다', w11b.items.length === memosHere && (await sheetMemo(tA)).leader.length === 1,
+   `${w11b.items.length} / ${memosHere}`);
+await page.click('#prMemoImportBtn');
+await page.waitForTimeout(300);
+ok('한 번 더 가져와도 겹치지 않는다', (await memoState()).items.length === memosHere, String((await memoState()).items.length));
+// 가져온 것을 고쳐도 원래 주차는 그대로
+await itemBtn(1, 'edit');
+await page.fill('#prMemoText', '다른 주차에서 고침');
+await page.click('#prMemoApplyBtn');
+await page.waitForTimeout(300);
 await page.selectOption('#prSessionPicker', memoWeek);
 await page.waitForTimeout(700);
-ok('원래 주차로 돌아오면 메모가 다시 나온다', !!(await sheetMemo(tB)).note && !!(await sheetMemo(tC)).leader);
+ok('가져온 메모를 고쳐도 원래 주차 메모는 그대로', !(await memoState()).items.some(i => i.text === '다른 주차에서 고침')
+   && (await memoState()).items.length === memosHere);
 
-// 부조장이 조장보다 위에 있어도 조장 줄에 들어간다
-if (!(await memoState()).open) await page.click('#prMemoToggleBtn');
-if ((await page.$eval('#prMemoAllBtn', el => el.textContent.trim())) === '전체 선택') await page.click('#prMemoAllBtn');
-await page.click('#prMemoAllBtn');                           // 전체 해제
-await page.check('#prMemoChips input[data-memo-team="여1"]');
-await page.fill('#prMemoText', '조장 확인');
-await page.check('input[name="prMemoPlace"][value="leader"]');
-await page.click('#prMemoApplyBtn');
-await page.waitForTimeout(300);
-const yeoRows = await page.$$eval('.pr-sheet[data-team="여1"] tbody tr', trs => trs.map(tr => ({
-  role: (tr.querySelector('.pr-role')?.textContent || '').trim(),
-  memo: tr.querySelector('.pr-memo-text')?.textContent || '',
-})));
-ok('부조장이 위에 있어도 조장 줄에 들어간다',
-   yeoRows[0].role === '부조장' && !yeoRows[0].memo && yeoRows[1].role === '조장' && yeoRows[1].memo === '조장 확인',
-   JSON.stringify(yeoRows.slice(0, 2)));
-
-// 조장이 없는 조는 특이사항으로 간다 — 버리면 안 보인다
-yeo[1].role = '조원';
-await page.reload({ waitUntil: 'load' });
-await page.waitForFunction(() => document.querySelectorAll('.team-card').length > 0, null, { timeout: 20000 });
-await page.click('.tab-btn[data-tab="print"]');
-await page.waitForSelector('.pr-sheet', { timeout: 15000 });
-await page.waitForTimeout(400);
-const yeoNoLead = await sheetMemo('여1');
-ok('조장이 없는 조는 조장 줄 메모가 특이사항으로 간다',
-   yeoNoLead.note === '조장 확인' && !(await page.$('.pr-sheet[data-team="여1"] .pr-memo-text')), JSON.stringify(yeoNoLead));
-yeo[0].role = '조장';
-yeo[1].role = '조원';
-
-// 인쇄 — 패널은 안 나오고 종이 위 메모는 나온다
-if (!(await memoState()).open) await page.click('#prMemoToggleBtn');
-// 사람이 볼 사진에는 보통 문장으로 (위에서는 태그가 글자로 나오는지 보느라 <b> 를 넣었다)
-if ((await page.$eval('#prMemoAllBtn', el => el.textContent.trim())) === '전체 선택') await page.click('#prMemoAllBtn');
-await page.click('#prMemoAllBtn');                           // 전체 해제
-await page.check(`#prMemoChips input[data-memo-team="${tC}"]`);
-await page.fill('#prMemoText', '조장님: 이번 주 결석자 연락 부탁드립니다');
-await page.check('input[name="prMemoPlace"][value="leader"]');
-await page.click('#prMemoApplyBtn');
-await page.waitForTimeout(300);
-await page.evaluate(() => window.scrollTo(0, 0));
+// 12) 인쇄 — 패널은 안 나오고 종이 위 메모(줄바꿈 포함)는 나온다
+await pickAll();
+await addMemo(MULTI, 'note', [tB]);
+await page.evaluate(() => { window.scrollTo(0, 0); document.querySelector('.pr-controls').scrollTop = 0; });
 await page.waitForTimeout(200);
 await page.locator('.pr-controls').screenshot({ path: `${SHOT}/dg-print-memo-panel.png` });
 await page.emulateMedia({ media: 'print' });
 await page.waitForTimeout(200);
-const memoPrint = await page.evaluate((team) => ({
-  panel: getComputedStyle(document.getElementById('prMemoPanel').closest('.pr-controls')).display,
-  note: getComputedStyle(document.querySelector(`.pr-sheet[data-team="${team}"] .pr-note-text`)).display,
-}), tB);
-// 종이 모양은 인쇄 매체에서 찍는다 (화면에서는 sticky 조작부가 장 위를 덮는다)
-await page.locator(`.pr-sheet[data-team="${tC}"] .pr-page`).screenshot({ path: `${SHOT}/dg-print-memo-leader.png` });
+const memoPrint = await page.evaluate((team) => {
+  const n = [...document.querySelectorAll(`.pr-sheet[data-team="${team}"] .pr-note-text`)]
+    .find(el => el.innerText.startsWith('김밥'));
+  return { panel: getComputedStyle(document.getElementById('prMemoPanel').closest('.pr-controls')).display,
+           note: getComputedStyle(n).display, lines: n.innerText.split('\n').length };
+}, tB);
+await page.locator(`.pr-sheet[data-team="${tA}"] .pr-page`).screenshot({ path: `${SHOT}/dg-print-memo-leader.png` });
 await page.locator(`.pr-sheet[data-team="${tB}"] .pr-page`).screenshot({ path: `${SHOT}/dg-print-memo-note.png` });
 await page.emulateMedia({ media: 'screen' });
 ok('인쇄에는 메모 패널이 안 나온다', memoPrint.panel === 'none', memoPrint.panel);
-ok('인쇄에 종이 위 메모는 나온다', memoPrint.note !== 'none', memoPrint.note);
+ok('인쇄에도 메모 줄바꿈이 그대로', memoPrint.note !== 'none' && memoPrint.lines === 3, JSON.stringify(memoPrint));
+ok('특이사항 메모 둘이 다 들어간다 (잘림 경고 없음)', (await memoState()).warn === '', (await memoState()).warn);
+ok('메모가 있어도 종이 수 = 고른 장 수', await pdfPages() === await liveCount(), `${await pdfPages()}쪽 / ${await liveCount()}장`);
+
+page.removeAllListeners('dialog');
+page.on('dialog', d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
 
 await browser.close();
 server.close();
