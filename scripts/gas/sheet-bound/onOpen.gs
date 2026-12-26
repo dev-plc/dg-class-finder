@@ -11,4 +11,6 @@ function onOpen() {
     .addItem('돌봄일정관리', 'markDolbom')
     .addItem('전체 결석 일괄 동기화', 'syncAllAttendance') // 드롭다운 메뉴 이름, 연결할 함수명
     .addToUi();
+  // '출석부 보관' 메뉴 (dgArchive.gs). onOpen 은 한 프로젝트에 하나만 산다 — 거기서 새로 만들지 않고 여기서 부른다.
+  dgaAddMenu();
 }
