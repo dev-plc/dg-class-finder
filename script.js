@@ -31,10 +31,10 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=138';
+} from './scripts/members-data.js?v=139';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=138';
-import { adminSignIn } from './scripts/admin-auth.js?v=138';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=139';
+import { adminSignIn } from './scripts/admin-auth.js?v=139';
 
 // 1-1. 내 정보 기억
 //

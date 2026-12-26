@@ -1357,6 +1357,13 @@ body.dark-mode .ab-note.warn { color: #fbbf24; }
     background: var(--white);
     border-radius: 14px;
     box-shadow: var(--shadow-md);
+    /* 메모 패널 · 장 목록을 펼치면 휴대폰에서 화면보다 길어진다(390×844 에서 855px).
+       화면에 붙어 있는 상자라 넘친 아래쪽(적용 버튼)에는 손이 안 닿는다 — 화면 높이로
+       막고 그 안에서 넘기게 한다 (v139) */
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 .pr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 
@@ -1454,6 +1461,63 @@ body.dark-mode .pr-data-warn { color: #fbbf24; }
 .pr-pick-chip input { width: 14px; height: 14px; cursor: pointer; }
 /* 뺀 장은 흐리게 — 무엇이 빠졌는지 목록만 보고 알 수 있어야 한다 */
 .pr-pick-chip.off { opacity: 0.45; text-decoration: line-through; }
+
+/* 메모 — 데이터 줄 오른쪽에 버튼, 누르면 패널이 펼쳐진다 (부분 선택 목록과 같은 방식) */
+.pr-row-3 { justify-content: space-between; gap: 8px 18px; }
+.pr-row-3 .pr-memo { margin-left: auto; }
+.pr-memo-panel[hidden] { display: none; }
+.pr-memo-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    background: var(--milk-beige);
+    border-radius: 12px;
+}
+.pr-memo-panel textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 52px;
+    padding: 8px 10px;
+    font: inherit;
+    font-size: 14px;
+    color: var(--text-dark);
+    background: var(--white);
+    border: 1px solid var(--warm-beige);
+    border-radius: 10px;
+    resize: vertical;
+}
+.pr-memo-opts, .pr-memo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pr-memo-actions { justify-content: flex-end; }
+.pr-memo-actions .pr-memo-hint { margin-right: auto; }
+.pr-memo-hint { font-size: 12px; font-weight: 600; color: var(--text-light); }
+/* 조가 많아도 패널이 화면을 다 먹지 않게 (조작부는 sticky 다) */
+.pr-memo-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow-y: auto; }
+.pr-memo-badge { font-size: 11px; }
+
+/* 종이 위의 메모. 특이사항은 조 전체에, 조장 줄은 조장에게 하는 말이다 */
+.pr-note-text {
+    margin-top: 1mm;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--pr-ink);
+    white-space: pre-wrap;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+.pr-memo-text {
+    display: block;
+    padding: 0 2px;
+    text-align: left;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--pr-ink);
+    white-space: pre-wrap;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
 
 /* 미리보기를 A4 비율로 둔다. 화면 여백이 곧 인쇄물 여백이라
    종이로 뽑아보지 않고도 아래가 휑한지 표가 넘치는지 알 수 있다 */
@@ -1752,6 +1816,7 @@ body.dark-mode .pr-page { background: #fff; color: #111; }
     /* 폭이 좁으면 '출력' 과 '항목' 이 각각 제 줄을 쓴다 */
     .pr-row-2 .pr-group { flex: 1 1 100%; }
     .pr-row-2 .pr-out { margin-left: 0; }
+    .pr-row-3 .pr-memo { margin-left: 0; }
     .pr-row .pr-picker { flex: 1 1 100%; }
     .pr-row #prPrintBtn { margin-left: 0; flex: 1 1 100%; }
     .pr-count { margin-left: 0; flex: 1 1 100%; text-align: right; }

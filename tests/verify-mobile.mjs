@@ -162,12 +162,48 @@ const prScroll = await page.evaluate(() =>
   document.documentElement.scrollWidth - document.documentElement.clientWidth);
 ok('출석부 탭에서도 가로로 밀리지 않는다', prScroll <= 1, `${prScroll}px`);
 
-const ctrl = await page.$$eval('.pr-controls button, .pr-chk', els => els.map(e => {
-  const r = e.getBoundingClientRect();
-  return { text: e.textContent.trim().slice(0, 8), w: Math.round(r.width), h: Math.round(r.height) };
-}));
-ok('조작부 버튼도 세로로 안 쪼개진다', ctrl.every(c => c.h < c.w),
-   ctrl.filter(c => c.h >= c.w).map(c => `${c.text} ${c.w}×${c.h}`).join(' · ') || '모두 정상');
+// 보이는 것만 잰다 — 접힌 메모 패널 안의 버튼은 0×0 이다 (v139)
+const ctrlSizes = () => page.$$eval('.pr-controls button, .pr-chk', els => els
+  .filter(e => e.offsetParent !== null)
+  .map(e => {
+    const r = e.getBoundingClientRect();
+    return { text: e.textContent.trim().slice(0, 8), w: Math.round(r.width), h: Math.round(r.height) };
+  }));
+const ctrl = await ctrlSizes();
+ok('조작부 버튼도 세로로 안 쪼개진다', ctrl.length > 5 && ctrl.every(c => c.h < c.w),
+   ctrl.filter(c => c.h >= c.w).map(c => `${c.text} ${c.w}×${c.h}`).join(' · ') || `모두 정상 (${ctrl.length}개)`);
+
+// 메모 패널을 연 채로도 — 버튼이 쪼개지거나 가로로 밀리면 안 된다
+await page.click('#prMemoToggleBtn');
+await page.waitForTimeout(200);
+const memoCtrl = await ctrlSizes();
+const memoScroll = await page.evaluate(() =>
+  document.documentElement.scrollWidth - document.documentElement.clientWidth);
+ok('메모 패널을 열어도 버튼이 세로로 안 쪼개진다',
+   memoCtrl.some(c => c.text.startsWith('적용')) && memoCtrl.every(c => c.h < c.w),
+   memoCtrl.filter(c => c.h >= c.w).map(c => `${c.text} ${c.w}×${c.h}`).join(' · ') || `모두 정상 (${memoCtrl.length}개)`);
+ok('메모 패널을 열어도 가로로 밀리지 않는다', memoScroll <= 1, `${memoScroll}px`);
+// 조작부는 화면에 붙어 있다. 화면보다 길면 넘친 아래쪽에 손이 안 닿는다 — 화면 높이로 막고 안에서 넘긴다.
+// 휴대폰 중 작은 것(667px)에서도 적용 버튼까지 닿아야 한다.
+await page.setViewportSize({ width: 375, height: 667 });
+await page.waitForTimeout(300);
+const reach = await page.evaluate(() => {
+  const c = document.querySelector('.pr-controls');
+  const btn = document.getElementById('prMemoApplyBtn');
+  btn.scrollIntoView({ block: 'nearest' });
+  const b = btn.getBoundingClientRect();
+  return { vh: innerHeight, ctrlH: Math.round(c.getBoundingClientRect().height),
+           btnTop: Math.round(b.top), btnBottom: Math.round(b.bottom) };
+});
+ok('작은 휴대폰에서도 조작부가 화면보다 길지 않다', reach.ctrlH <= reach.vh, `${reach.ctrlH}px / 화면 ${reach.vh}px`);
+ok('작은 휴대폰에서도 메모 적용 버튼에 닿는다', reach.btnTop >= 0 && reach.btnBottom <= reach.vh, JSON.stringify(reach));
+await page.evaluate(() => { window.scrollTo(0, 0); document.querySelector('.pr-controls').scrollTop = 0; });
+await page.waitForTimeout(150);
+await page.screenshot({ path: `${SHOT}/dg-mobile-print-memo.png` });
+await page.setViewportSize({ width: 390, height: 844 });
+await page.waitForTimeout(200);
+await page.click('#prMemoToggleBtn');
+await page.waitForTimeout(200);
 
 // 폭이 좁으면 '출력' 과 '항목' 이 각각 제 줄을 쓴다 (한 줄에 욱여넣지 않는다)
 const barLines = await page.evaluate(() => {
