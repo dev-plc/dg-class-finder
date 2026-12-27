@@ -54,7 +54,7 @@ class Sheet {
     const sh = this;
     const cut = (t) => t.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc));
     return {
-      getValues: () => cut(sh.values),
+      getValues: () => { if (nr > 10) sh.fullReads = (sh.fullReads || 0) + 1; return cut(sh.values); },
       getFormulas: () => { if (sh.unreadable) throw new Error('읽을 수 없음'); return cut(sh.formulas); },
       getNotes: () => cut(sh.notes),
       getValue: () => sh.values[r - 1][c - 1],
@@ -221,6 +221,7 @@ const same = (b) => JSON.stringify([b.db.values, b.db.formulas]) === b.snap && !
   // 손으로 만든 지난 사본(수식 있음)에서 A2 를 바꿔 가며
   const b = rosterBook();
   const w = b.db.copyTo(b.book); w.name = '출석부(2강)'; w.values = b.db.values.map(r => r.slice()); b.book.setActiveSheet(w);
+  w.formulas = w.formulas.map(r => r.map(() => ''));
   const run = (v) => { w.values[1][0] = v; alerts.length = 0; const msg = ctx.dgaAbsenceFilter(); return alerts.length ? { err: alerts[0].text } : { msg, col: /TO_TEXT\(\$([B-Z]+)4/.exec(w.filter.criteria[1])[1] }; };
   let r = run('');
   ok('A2 가 비면 탭 이름의 강의', r.col === 'F' && /2강 \(2026-11-29 · 탭 이름의 강의\)/.test(r.msg), r.msg || r.err);
@@ -243,8 +244,35 @@ const same = (b) => JSON.stringify([b.db.values, b.db.formulas]) === b.snap && !
   ok('점검이 출석부(DB) 에 남은 필터를 알린다', /'출석부\(DB\)' 에 필터가 걸려 있습니다/.test(alerts.at(-1).text) && /이번 주 사본: '출석부\(12강\)' \(2026-12-13\) 아직 없음/.test(alerts.at(-1).text) && !/❌/.test(alerts.at(-1).text));
   ctx.dgaAbsenceFilterClear();
   ok('필터 해제는 출석부(DB) 에 남은 것도 푼다', !b.db.filter);
-  let err = ''; try { ctx.dgaFilterSort_(b.db, 'Asia/Seoul'); } catch (e) { err = e.message; }
+  let err = ''; try { ctx.dgaFilterSort_(b.db, 'Asia/Seoul', ctx.dgaReadSheet_(b.db)); } catch (e) { err = e.message; }
   ok('출석부(DB) 에는 시켜도 안 건다', /걸지 않습니다/.test(err) && same(b));
+}
+{
+  // 손으로 복사한 사본 — 수식이 그대로 있다. 정렬 전에 값으로 바꾼다 (물어보고)
+  const b = rosterBook();
+  const w = b.db.copyTo(b.book); w.name = '출석부(12강)'; w.values = b.db.values.map(r => r.slice()); b.book.setActiveSheet(w);
+  w.values[3][3] = '0123'; w.values[4][1] = '확인필요'; w.formulas[4][1] = '=X';
+  const n = w.formulas.flat().filter(Boolean).length, before = JSON.stringify([w.values, w.formulas]);
+  let seen = '';
+  answer = 'NO'; onAsk = () => { seen = JSON.stringify([w.values, w.formulas]); };
+  ctx.dgaAbsenceFilter(); onAsk = null;
+  ok('수식이 있는 사본이면 몇 칸인지 알리고 묻는다', alerts.length === 1 && alerts[0].text.includes('수식이 ' + n + '칸') && seen === before, alerts[0]?.text);
+  ok("담당교역자가 '확인필요' 로 굳는다고 미리 알린다", /담당교역자 1칸이 '확인필요'/.test(alerts[0].text));
+  ok('아니요면 수식을 남기고 정렬만 한다', w.formulas.flat().filter(Boolean).length === n && !!w.filter);
+
+  w.values = JSON.parse(before)[0].map((r, i) => (i === 2 ? b.db.values[2].slice() : r)); w.filter = null; alerts.length = 0;
+  answer = 'YES';
+  const msg = ctx.dgaAbsenceFilter();
+  ok('예면 값으로 바꾼 뒤 정렬한다 — 값 · 글자(0123)는 그대로', w.formulas.flat().every(f => !f) && w.values.find(r => r[2] === 'a')[3] === '0123' && w.values.find(r => r[2] === 'c')[3] === 33 && !!w.filter);
+  ok('걸린 시간을 단계별로 알린다', /걸린 시간 \d+초 \(읽기 \d+, 값으로 \d+, 필터 · 정렬 \d+\)/.test(msg), msg);
+  alerts.length = 0; ctx.dgaAbsenceFilter();
+  ok('한 번 바꾸면 다시 묻지 않는다', alerts.length === 0);
+
+  b.db.values.push(...Array.from({ length: 9 }, () => b.db.values[0].map(() => ''))); b.db.formulas.push(...Array.from({ length: 9 }, () => b.db.values[0].map(() => '')));
+  b.db.fullReads = 0;
+  ctx.dgaAbsenceFilter(); ctx.dgaArchiveNow(); ctx.dgaCheck();
+  b.book.setActiveSheet(b.db); ctx.dgaAbsenceFilter();
+  ok('사본 작업에는 출석부(DB) 를 통째로 읽지 않는다', b.db.fullReads === 0, b.db.fullReads);
 }
 {
   const b = rosterBook();

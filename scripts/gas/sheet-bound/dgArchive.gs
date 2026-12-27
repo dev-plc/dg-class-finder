@@ -4,6 +4,8 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v5 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 빠르게: 손으로 만든 사본은 정렬 전에 수식을
+//     값으로(물어보고) · 머리글만 필요할 때 출석부(DB) 를 통째로 안 읽음 · 걸린 시간을 단계별로 보여 줌)
 //   dgArchive v4 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 주차 사본 흐름에 맞춤: 사본 만들기 ·
 //     사본에 필터 + 담당교역자 순 정렬 · 사본을 내보내기. v3 는 셋 다 출석부(DB) 에 했다)
 //   dgArchive v3 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 결석자 확인이 A2 에 적은 강의를 따른다)
@@ -30,7 +32,7 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 4;
+var DGA_VERSION = 5;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -78,7 +80,7 @@ function dgaSetTarget() {
   var ui = SpreadsheetApp.getUi();
   var ss = SpreadsheetApp.getActive();
   var props = PropertiesService.getScriptProperties();
-  var layout = dgaRead_(ss).layout;
+  var layout = dgaHead_(ss).layout;
 
   var r = ui.prompt('보기용 시트 지정',
     '주차 사본을 내보낼 스프레드시트의 주소(URL)를 붙여 넣으세요.\n' +
@@ -166,8 +168,11 @@ function dgaMakeWeek() {
 
 // 화면 없이 만든다. 메모 열은 비우고 A2 에 강의명을 적는다. 출석부(DB) 는 읽기만 한다.
 function dgaMakeWeek_(ss, week) {
-  var src = week.src, layout = src.layout;
+  var clock = dgaClock_();
+  var src = dgaRead_(ss), layout = src.layout;
+  clock.lap('읽기');
   var copy = src.sheet.copyTo(ss);
+  clock.lap('복사');
   var done;
   try {
     var f = copy.getFilter();
@@ -177,6 +182,7 @@ function dgaMakeWeek_(ss, week) {
     copy.getRange(first, layout.note + 1, src.values.length - first + 1, 1).clearContent();
     if (layout.head) copy.getRange(layout.head, layout.note + 1).setValue(week.pick.name);
     copy.setName(week.name);
+    clock.lap('값으로');
   } catch (e) {
     try { ss.deleteSheet(copy); } catch (e2) {}           // 반쯤 된 탭을 남기지 않는다
     throw e;
@@ -186,16 +192,16 @@ function dgaMakeWeek_(ss, week) {
     sheet: copy,
     message: "'" + week.name + "' 탭을 만들었습니다 (" + week.pick.date + ' 수업 · 메모 열은 비움 · 수식 ' + done.formulas + '칸은 값으로).\n' +
              '만든 뒤에 출석부(DB) 에서 바뀐 출석은 이 탭에 따라오지 않습니다.' +
-             (done.errors ? '\n⚠️ 출석부(DB) 에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '')
+             (done.errors ? '\n⚠️ 출석부(DB) 에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '') + '\n' + clock.text()
   };
 }
 
 // 이번 주(가장 최근 강의)와 그 사본 탭. sheet 는 아직 안 만들었으면 null.
 function dgaThisWeek_(ss) {
-  var src = dgaRead_(ss), pick = dgaLatest_(src.layout);
+  var pick = dgaLatest_(dgaHead_(ss).layout);
   if (!pick) throw new Error('지난 수업 날짜를 찾지 못했습니다.');
   var name = '출석부(' + pick.name + ')';
-  return { src: src, pick: pick, name: name, sheet: ss.getSheetByName(name) };
+  return { pick: pick, name: name, sheet: ss.getSheetByName(name) };
 }
 
 // 지금 보고 있는 탭이 주차 사본이면 그것, 아니면 이번 주 사본 (없으면 null)
@@ -230,16 +236,20 @@ function dgaCopy_(sheet) {
   var props = PropertiesService.getScriptProperties();
   var targetId = props.getProperty(DGA_PROP_TARGET);
   if (!targetId) return { message: '보기용 시트가 정해지지 않아 건너뜁니다.' };
-  var roster = dgaRead_(ss).layout;
+  var roster = dgaHead_(ss).layout;
   dgaCheckCourse_(roster, props);                         // 다른 과정의 시트면 여기서 멈춘다
   if (!sheet) return { message: "이번 주 사본 탭이 없어 내보내지 않았습니다. '1. 이번 주 사본 만들기' 를 먼저 하세요." };
 
+  var clock = dgaClock_();
   var name = sheet.getName(), src = dgaReadSheet_(sheet);
+  clock.lap('읽기');
   var target = SpreadsheetApp.openById(targetId);
   var copy = sheet.copyTo(target);                        // 서식 · 조건부서식 · 열 너비 · 필터 · 틀 고정까지 옮긴다
+  clock.lap('복사');
   var done;
   try {
     done = dgaFreeze_(copy, src.values, src.formulas);
+    clock.lap('값으로');
     if (copy.isSheetHidden()) copy.showSheet();
   } catch (e) {
     try { target.deleteSheet(copy); } catch (e2) {}       // 반쯤 된 탭을 남기지 않는다. 먼저 있던 탭은 그대로다
@@ -254,7 +264,7 @@ function dgaCopy_(sheet) {
     name: name,
     message: target.getName() + " 에 '" + name + "' 탭을 " + (old ? '최신으로 바꿨습니다' : '만들었습니다') +
              (done.formulas ? ' (수식 ' + done.formulas + '칸을 값으로)' : '') + '.' +
-             (done.errors ? '\n⚠️ 작업 시트에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '')
+             (done.errors ? '\n⚠️ 작업 시트에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '') + '\n' + clock.text()
   };
 }
 
@@ -264,6 +274,7 @@ function dgaCopy_(sheet) {
 function dgaFreeze_(copy, values, formulas) {
   var isFormula = function (r, c) { return formulas[r][c] !== ''; };
   var n = dgaWriteRuns_(copy, values, isFormula);
+  if (!n) return { formulas: 0, errors: dgaErrors_(values) };   // 이미 값뿐인 탭
   SpreadsheetApp.flush();
 
   // ARRAYFORMULA · QUERY 처럼 옆 칸까지 퍼지던 값은 첫 칸을 바꾸면 사라진다. 비어 버린 칸을 원본 값으로 채운다.
@@ -272,11 +283,16 @@ function dgaFreeze_(copy, values, formulas) {
   dgaWriteRuns_(copy, values, function (r, c) { return after[r][c] === '' && values[r][c] !== ''; });
   SpreadsheetApp.flush();
 
-  var left = 0, errors = 0;
+  var left = 0;
   range.getFormulas().forEach(function (row) { row.forEach(function (f) { if (f !== '') left++; }); });
   if (left) throw new Error('복사한 탭에 수식이 ' + left + '칸 남아 멈췄습니다.');
-  values.forEach(function (row) { row.forEach(function (v) { if (/^(#(REF|N\/A|VALUE|NAME\?|ERROR|DIV\/0)!?|Loading\.\.\.|로드 중)/.test(String(v))) errors++; }); });
-  return { formulas: n, errors: errors };
+  return { formulas: n, errors: dgaErrors_(values) };
+}
+
+function dgaErrors_(values) {
+  var n = 0;
+  values.forEach(function (row) { row.forEach(function (v) { if (/^(#(REF|N\/A|VALUE|NAME\?|ERROR|DIV\/0)!?|Loading\.\.\.|로드 중)/.test(String(v))) n++; }); });
+  return n;
 }
 
 // want(r, c) 인 칸을 열마다 위아래로 이어진 덩어리로 묶어 쓴다
@@ -544,15 +560,59 @@ function dgaAbsenceFilter() {
       sheet = dgaMakeWeek_(ss, week).sheet;
     }
     dgaShow_(ss, sheet);
-    var msg = dgaFilterSort_(sheet, ss.getSpreadsheetTimeZone());
+    var clock = dgaClock_();
+    var src = dgaReadSheet_(sheet);
+    clock.lap('읽기');
+    if (dgaAskFreeze_(ui, title, sheet, src, clock)) clock.lap('값으로');
+    var msg = dgaFilterSort_(sheet, ss.getSpreadsheetTimeZone(), src);
+    SpreadsheetApp.flush();
+    clock.lap('필터 · 정렬');
+    msg += ' ' + clock.text();
     ss.toast(msg, '결석자 · 특이사항', 10);
     return msg;
   });
 }
 
-function dgaFilterSort_(sheet, tz) {
+// 손으로 복사한 사본에는 수식이 약 1,550칸(IMPORTRANGE 900여 칸) 그대로 있다. 그대로 정렬하면 줄이 옮겨질 때마다
+// 다시 계산돼 느리고, 'No.' 처럼 윗줄을 보는 수식은 값까지 바뀐다. 먼저 값으로 바꾼다.
+// 사용자가 만든 탭의 수식을 없애는 일이라 묻는다. 아니요면 수식째 정렬한다.
+function dgaAskFreeze_(ui, title, sheet, src, clock) {
+  var n = 0, stale = 0, by = -1;
+  src.values.slice(0, 10).forEach(function (row) {
+    if (by === -1) by = row.map(function (v) { return String(v).trim(); }).indexOf(DGA_SORT_HEADER);
+  });
+  src.formulas.forEach(function (row, r) {
+    row.forEach(function (f) { if (f !== '') n++; });
+    if (by !== -1 && row[by] !== '' && /^(확인필요|미등록)$/.test(String(src.values[r][by]).trim())) stale++;
+  });
+  if (!n) return false;
+  var bad = dgaErrors_(src.values);
+  var yes = ui.alert(title, "'" + sheet.getName() + "' 탭에 수식이 " + n + '칸 있습니다. 지금 보이는 값으로 바꾼 뒤 정렬할까요?\n' +
+    '이 탭은 다음부터 빨라지고, 값은 더 이상 저절로 바뀌지 않습니다. (되돌리기: 파일 → 버전 기록)' +
+    (stale ? "\n⚠️ " + DGA_SORT_HEADER + " " + stale + "칸이 '확인필요' · '미등록' 입니다. 바꾸면 그대로 굳습니다." : '') +
+    (bad ? '\n⚠️ 오류이거나 아직 불러오는 중인 칸이 ' + bad + "개 있습니다. '아니요' 를 누르고 잠시 뒤 다시 하세요." : ''),
+    ui.ButtonSet.YES_NO) === ui.Button.YES;
+  clock.skip();                                           // 창을 보고 있던 시간은 빼고 잰다
+  if (yes) dgaFreeze_(sheet, src.values, src.formulas);
+  return yes;
+}
+
+// 어디서 오래 걸리는지 안내에 보여 준다: '걸린 시간 12초 (읽기 5 · 값으로 4 · 필터 · 정렬 3)'
+function dgaClock_() {
+  var last = Date.now(), laps = [];
+  var sec = function (ms) { return Math.round(ms / 1000); };
+  return {
+    skip: function () { last = Date.now(); },
+    lap: function (name) { var now = Date.now(); laps.push({ name: name, ms: now - last }); last = now; },
+    text: function () {
+      return '걸린 시간 ' + sec(laps.reduce(function (a, l) { return a + l.ms; }, 0)) + '초 (' +
+             laps.map(function (l) { return l.name + ' ' + sec(l.ms); }).join(', ') + ')';
+    }
+  };
+}
+
+function dgaFilterSort_(sheet, tz, src) {
   if (sheet.getName() === DGA_ROSTER_TAB) throw new Error("'" + DGA_ROSTER_TAB + "' 탭에는 필터 · 정렬을 걸지 않습니다.");
-  var src = dgaReadSheet_(sheet);
   var layout = src.layout = dgaLayout_(src.values, tz);
   var pick = dgaPick_(src, tz, (sheet.getName().match(DGA_WEEK_TAB) || [])[1]);   // 못 찾으면 멈춘다 — 걸린 필터는 그대로
   var by = src.values[layout.head].map(function (v) { return String(v).trim(); }).indexOf(DGA_SORT_HEADER);
@@ -595,7 +655,7 @@ function dgaCheck() {
   var ss = SpreadsheetApp.getActive();
   var L = ['dgArchive v' + DGA_VERSION];
   try {
-    var src = dgaRead_(ss), d = src.layout.dates, pick = dgaLatest_(src.layout);
+    var src = dgaHead_(ss), d = src.layout.dates, pick = dgaLatest_(src.layout);
     L.push("출석부 탭: '" + DGA_ROSTER_TAB + "' · 머리글 " + (src.layout.head + 1) + '행 · 메모 ' + dgaCol_(src.layout.note + 1) + '열');
     L.push('수업 날짜: ' + d.length + '개 (' + d[0].date + ' ~ ' + d[d.length - 1].date + ')');
     var made = pick && ss.getSheetByName('출석부(' + pick.name + ')');
@@ -637,14 +697,20 @@ function dgaCheck() {
 // ============================================================================
 
 function dgaRead_(ss) {
-  var sheet = ss.getSheetByName(DGA_ROSTER_TAB);
-  if (!sheet) throw new Error("'" + DGA_ROSTER_TAB + "' 탭이 없습니다. 코드 위쪽 DGA_ROSTER_TAB 을 지금 쓰는 탭 이름으로 고치세요.");
-  var src = dgaReadSheet_(sheet);
-  src.layout = dgaLayout_(src.values, ss.getSpreadsheetTimeZone());
+  var head = dgaHead_(ss), src = dgaReadSheet_(head.sheet);
+  src.layout = head.layout;
   return src;
 }
 
 // 탭 전체의 값과 수식 (빈 칸까지 — 복사본의 크기와 같게)
+// 머리글만 필요할 때. 사람 줄(수식이 1,500여 칸)을 읽지 않아 빠르다.
+function dgaHead_(ss) {
+  var sheet = ss.getSheetByName(DGA_ROSTER_TAB);
+  if (!sheet) throw new Error("'" + DGA_ROSTER_TAB + "' 탭이 없습니다. 코드 위쪽 DGA_ROSTER_TAB 을 지금 쓰는 탭 이름으로 고치세요.");
+  var top = sheet.getRange(1, 1, Math.min(10, sheet.getMaxRows()), sheet.getMaxColumns()).getValues();
+  return { sheet: sheet, layout: dgaLayout_(top, ss.getSpreadsheetTimeZone()) };
+}
+
 function dgaReadSheet_(sheet) {
   var range = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns());
   return { sheet: sheet, values: range.getValues(), formulas: range.getFormulas() };
