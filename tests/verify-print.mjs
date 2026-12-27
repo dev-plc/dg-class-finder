@@ -1507,6 +1507,9 @@ const m1 = await memoState();
 const teamSheets = await page.$$eval('.pr-sheet', els => els.map(e => e.dataset.team).filter(t => !t.startsWith('__')));
 ok('펼치면 이번 주차 메모 목록이 나온다', m1.items.length === 2 && m1.items[0].text === '옛 메모',
    JSON.stringify(m1.items));
+const localNote = await page.$eval('#prMemoLocalNote', el => ({ shown: el.offsetParent !== null, text: el.textContent.trim() }));
+ok('이 브라우저에만 저장된다고 알린다', localNote.shown
+   && localNote.text === '이 브라우저에만 저장됩니다. 다른 컴퓨터에서는 보이지 않습니다.', JSON.stringify(localNote));
 ok("목록에 넣을 곳 · 조가 보인다", m1.items[0].meta === '특이사항 · Y1, Y2' && m1.items[1].meta === '조장 줄 · C1',
    m1.items.map(i => i.meta).join(' | '));
 ok('쓰는 칸은 새 메모 · 처음엔 전체 선택', m1.title === '새 메모' && m1.apply === '메모 추가'
@@ -1745,12 +1748,14 @@ const memoPrint = await page.evaluate((team) => {
   const n = [...document.querySelectorAll(`.pr-sheet[data-team="${team}"] .pr-note-text`)]
     .find(el => el.innerText.startsWith('김밥'));
   return { panel: getComputedStyle(document.getElementById('prMemoPanel').closest('.pr-controls')).display,
+           localNote: document.getElementById('prMemoLocalNote').offsetParent !== null,
            note: getComputedStyle(n).display, lines: n.innerText.split('\n').length };
 }, tB);
 await page.locator(`.pr-sheet[data-team="${tA}"] .pr-page`).screenshot({ path: `${SHOT}/dg-print-memo-leader.png` });
 await page.locator(`.pr-sheet[data-team="${tB}"] .pr-page`).screenshot({ path: `${SHOT}/dg-print-memo-note.png` });
 await page.emulateMedia({ media: 'screen' });
 ok('인쇄에는 메모 패널이 안 나온다', memoPrint.panel === 'none', memoPrint.panel);
+ok('인쇄에는 저장 안내 문구가 안 나온다', memoPrint.localNote === false, String(memoPrint.localNote));
 ok('인쇄에도 메모 줄바꿈이 그대로', memoPrint.note !== 'none' && memoPrint.lines === 3, JSON.stringify(memoPrint));
 ok('특이사항 메모 둘이 다 들어간다 (잘림 경고 없음)', (await memoState()).warn === '', (await memoState()).warn);
 ok('메모가 있어도 종이 수 = 고른 장 수', await pdfPages() === await liveCount(), `${await pdfPages()}쪽 / ${await liveCount()}장`);
