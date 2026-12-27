@@ -4,13 +4,23 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v4 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 주차 사본 흐름에 맞춤: 사본 만들기 ·
+//     사본에 필터 + 담당교역자 순 정렬 · 사본을 내보내기. v3 는 셋 다 출석부(DB) 에 했다)
 //   dgArchive v3 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 결석자 확인이 A2 에 적은 강의를 따른다)
 //     ⚠️ 과제제출.gs 도 같이 바꿔 붙인다 — 옛것은 A2 의 '35강' 을 출석 열로 착각한다
 //   dgArchive v2 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · '옮긴 원본 탭 지우기' 추가)
 //   dgArchive v1 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12 · classfinder archiveAttendance.js 에서 옮김)
 //
-// 매주 출석부(DB) 탭을 **다른 스프레드시트(보기용)에 값만** 보관한다. 작업 시트에는 아무것도 늘지 않는다.
-// 작업 시트 안에 주차별 사본 탭을 수식째 쌓으면 사람마다 IMPORTRANGE 가 따라 들어와 시트가 무거워진다.
+// 매주 하는 일 (사용자 흐름, 2026-12 확인)
+//   1. 출석부(DB) 를 복사해 '출석부(N강)' 탭을 만들고 메모 열을 비운다   → '이번 주 사본 만들기'
+//   2. 그 **사본에** 종이 출석부의 결석 사유 · 특이사항을 적는다          (손으로)
+//   3. 메모가 있거나 결석인 줄만 걸러 담당교역자 순으로 본다              → '결석자·특이사항 확인'
+//   4. 사본을 **다른 스프레드시트(보기용)에 값만** 내보낸다                → '보기용으로 내보내기'
+// ⚠️ 메모는 사본에만 있다. 출석부(DB) 를 '출석부(N강)' 이름으로 내보내면 메모 없는 탭이 메모 있는 탭을 덮는다.
+// ⚠️ 출석부(DB) 에는 필터도 정렬도 걸지 않는다. 행 순서가 앱의 조원 차례 · 종이 출석부 차례다 (sheet_row).
+//
+// 사본은 수식을 값으로 굳혀 만든다. 수식째 쌓으면 사람마다 IMPORTRANGE 가 따라 들어와 시트가 무거워지고,
+// 나중에 참조 탭이 바뀌면 지난 사본의 값이 틀어진다 (30~35강 사본의 담당교역자가 전부 '확인필요' 가 됐다).
 // classfinder 는 8,000개에서 열기가 2~3분 걸려 동기화가 실패했다. DG 는 2026-12 기준 이미 약 42,000개다
 // (결석자(N강) · 출석부(N강) 탭) — 메뉴 '지난 주차 탭 옮기기 (값만)' 로 보기용 시트에 옮긴 뒤
 // '옮긴 원본 탭 지우기 (확인 후)' 로 원본을 지운다.
@@ -20,16 +30,18 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 3;
+var DGA_VERSION = 4;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
 var DGA_ID_HEADER   = 'ID';                   // 머리글 줄을 찾는 열 이름 (위 10줄 안)
 var DGA_NOTE_HEADER = '.note';                // 특이사항 메모 열
+var DGA_SORT_HEADER = '담당교역자';           // 결석자 확인 뒤 오름차순으로 정렬하는 열
+var DGA_WEEK_TAB    = /^(?:출석부|결석자)\((\d+(?:-\d+)?강)\)$/;   // 주차 사본 탭 이름. 괄호 안이 강의명
 var DGA_SKIP_LABELS = ['휴강', '자유교제'];   // 보관할 강의로 고르지 않는 강의명
 var DGA_FLAG_STATUS = ['X', 'x', '과제'];     // 결석자 확인에 걸리는 값
-var DGA_WEEKDAY     = 'SATURDAY';             // 자동 보관 요일 (ScriptApp.WeekDay 이름)
-var DGA_HOUR        = 21;                     // 자동 보관 시각 (21 = 밤 9~10시 사이)
+var DGA_WEEKDAY     = 'SATURDAY';             // 자동 내보내기 요일 (ScriptApp.WeekDay 이름)
+var DGA_HOUR        = 21;                     // 자동 내보내기 시각 (21 = 밤 9~10시 사이)
 var DGA_TZ          = 'Asia/Seoul';
 // 지난 주차 탭 옮기기에서 고르는 탭. 출석부(DB) 자체 · 출석부(테스트) 는 안 맞는다.
 var DGA_OLD_TAB_PATTERNS = [/^(결석자|출석부)\(\d+강\)$/, /^출석부\(DB\).*(백업|개편)/];
@@ -47,12 +59,13 @@ var DGA_WEEKLY_FN   = 'dgaArchiveWeekly';
 
 function dgaAddMenu() {
   SpreadsheetApp.getUi().createMenu('출석부 보관')
-    .addItem('결석자·특이사항 확인', 'dgaAbsenceFilter')
+    .addItem('1. 이번 주 사본 만들기', 'dgaMakeWeek')
+    .addItem('2. 결석자·특이사항 확인 (담당교역자 순)', 'dgaAbsenceFilter')
+    .addItem('3. 보기용으로 내보내기', 'dgaArchiveNow')
     .addItem('필터 해제', 'dgaAbsenceFilterClear')
     .addSeparator()
-    .addItem('지금 보관', 'dgaArchiveNow')
     .addItem('보기용 시트 지정 (과정마다 한 번)', 'dgaSetTarget')
-    .addItem('자동 보관 끄기', 'dgaArchiveOff')
+    .addItem('자동 내보내기 끄기', 'dgaArchiveOff')
     .addSeparator()
     .addItem('지난 주차 탭 옮기기 (값만)', 'dgaMoveOldTabs')
     .addItem('옮긴 원본 탭 지우기 (확인 후)', 'dgaDeleteMovedTabs')
@@ -60,7 +73,7 @@ function dgaAddMenu() {
     .addToUi();
 }
 
-// 보기용 스프레드시트를 정한다. 매주 자동 보관도 여기서 건다.
+// 보기용 스프레드시트를 정한다. 매주 자동 내보내기도 여기서 건다.
 function dgaSetTarget() {
   var ui = SpreadsheetApp.getUi();
   var ss = SpreadsheetApp.getActive();
@@ -68,8 +81,8 @@ function dgaSetTarget() {
   var layout = dgaRead_(ss).layout;
 
   var r = ui.prompt('보기용 시트 지정',
-    '출석부를 값만 복사해 둘 스프레드시트의 주소(URL)를 붙여 넣으세요.\n' +
-    '이 과정 동안은 다시 묻지 않습니다. 매주 ' + dgaWhen_() + '에 자동으로 복사합니다.',
+    '주차 사본을 내보낼 스프레드시트의 주소(URL)를 붙여 넣으세요.\n' +
+    '이 과정 동안은 다시 묻지 않습니다. 매주 ' + dgaWhen_() + '에 그 주 사본을 자동으로 내보냅니다.',
     ui.ButtonSet.OK_CANCEL);
   if (r.getSelectedButton() !== ui.Button.OK) return '취소';
 
@@ -86,29 +99,39 @@ function dgaSetTarget() {
   ScriptApp.newTrigger(DGA_WEEKLY_FN).timeBased()
     .onWeekDay(ScriptApp.WeekDay[DGA_WEEKDAY]).atHour(DGA_HOUR).inTimezone(DGA_TZ).create();
 
-  var msg = '보기용 시트: ' + target.getName() + '\n매주 ' + dgaWhen_() + '에 자동으로 복사합니다.' + dgaZoneWarn_(ss, target);
-  if (ui.alert('보기용 시트 지정', msg + '\n\n지금 한 번 복사할까요?', ui.ButtonSet.YES_NO) === ui.Button.YES) dgaArchiveNow();
+  var msg = '보기용 시트: ' + target.getName() + '\n매주 ' + dgaWhen_() + '에 그 주 사본을 자동으로 내보냅니다 (사본이 없으면 건너뜁니다).' + dgaZoneWarn_(ss, target);
+  if (ui.alert('보기용 시트 지정', msg + '\n\n지금 한 번 내보낼까요?', ui.ButtonSet.YES_NO) === ui.Button.YES) dgaArchiveNow();
   return msg;
 }
 
+// 보고 있는 주차 사본을, 다른 탭을 보고 있으면 이번 주 사본을 내보낸다.
 function dgaArchiveNow() {
-  var ui = SpreadsheetApp.getUi();
-  var res = dgaCopy_();
-  if (!res.needTarget) { ui.alert('출석부 보관', res.message, ui.ButtonSet.OK); return res.message; }
-  if (ui.alert('보기용 시트가 아직 없습니다', '지금 지정할까요?', ui.ButtonSet.YES_NO) === ui.Button.YES) return dgaSetTarget();
-  return res.message;
+  return dgaTry_('보기용으로 내보내기', function (ui, title) {
+    var targetId = PropertiesService.getScriptProperties().getProperty(DGA_PROP_TARGET);
+    if (!targetId) {
+      if (ui.alert('보기용 시트가 아직 없습니다', '지금 지정할까요?', ui.ButtonSet.YES_NO) === ui.Button.YES) return dgaSetTarget();
+      return '보기용 시트 없음';
+    }
+    var sheet = dgaWeekSheet_(SpreadsheetApp.getActive());
+    if (sheet && SpreadsheetApp.openById(targetId).getSheetByName(sheet.getName()) &&
+        ui.alert(title, "보기용 시트에 '" + sheet.getName() + "' 탭이 이미 있습니다. 지금 사본으로 바꿀까요?\n(보기용에서 직접 고친 내용은 없어집니다)",
+                 ui.ButtonSet.YES_NO) !== ui.Button.YES) return '취소';
+    var res = dgaCopy_(sheet);
+    ui.alert(title, res.message, ui.ButtonSet.OK);
+    return res.message;
+  });
 }
 
 // 트리거가 부른다. 창을 띄울 수 없다. 실패는 삼키지 않고 오류로 끝낸다 → 구글이 실패 메일을 보낸다.
 function dgaArchiveWeekly() {
-  var res = dgaCopy_();
+  var res = dgaCopy_(dgaThisWeek_(SpreadsheetApp.getActive()).sheet);
   Logger.log(res.message);
   return res.message;
 }
 
 function dgaArchiveOff() {
   var n = dgaRemoveTrigger_();
-  var msg = n ? '자동 보관을 껐습니다. 다시 켜려면 보기용 시트 지정을 하세요.' : '내 계정으로 켠 자동 보관이 없습니다.';
+  var msg = n ? '자동 내보내기를 껐습니다. 다시 켜려면 보기용 시트 지정을 하세요.' : '내 계정으로 켠 자동 내보내기가 없습니다.';
   SpreadsheetApp.getUi().alert(msg);
   return msg;
 }
@@ -123,28 +146,101 @@ function dgaRemoveTrigger_() {
 }
 
 // ============================================================================
-// 복사
+// 주차 사본 — 출석부(DB) 를 값으로 굳혀 '출석부(N강)' 탭으로 만든다
 // ============================================================================
 
-function dgaCopy_() {
-  var ss = SpreadsheetApp.getActive();
-  var props = PropertiesService.getScriptProperties();
-  var targetId = props.getProperty(DGA_PROP_TARGET);
-  if (!targetId) return { needTarget: true, message: '보기용 시트가 정해지지 않아 건너뜁니다.' };
+function dgaMakeWeek() {
+  return dgaTry_('이번 주 사본 만들기', function (ui, title) {
+    var ss = SpreadsheetApp.getActive();
+    var week = dgaThisWeek_(ss);
+    if (week.sheet) {
+      dgaShow_(ss, week.sheet);
+      ui.alert(title, "'" + week.name + "' 탭이 이미 있어 그대로 두었습니다. 새로 만들려면 그 탭의 이름을 바꾸거나 지운 뒤 다시 누르세요.", ui.ButtonSet.OK);
+      return '이미 있음';
+    }
+    var made = dgaMakeWeek_(ss, week);
+    ui.alert(title, made.message, ui.ButtonSet.OK);
+    return made.message;
+  });
+}
 
-  var src = dgaRead_(ss);
-  dgaCheckCourse_(src.layout, props);                     // 다른 과정의 시트면 여기서 멈춘다
-  var pick = dgaLatest_(src.layout);
-  if (!pick) return { message: '아직 지난 수업이 없어 복사하지 않았습니다.' };
-  var name = '출석부(' + pick.name + ')';
-
-  var target = SpreadsheetApp.openById(targetId);
-  var copy = src.sheet.copyTo(target);                    // 서식 · 조건부서식 · 열 너비 · 병합 · 틀 고정까지 옮긴다
+// 화면 없이 만든다. 메모 열은 비우고 A2 에 강의명을 적는다. 출석부(DB) 는 읽기만 한다.
+function dgaMakeWeek_(ss, week) {
+  var src = week.src, layout = src.layout;
+  var copy = src.sheet.copyTo(ss);
   var done;
   try {
     var f = copy.getFilter();
-    if (f) f.remove();                                    // 보관본은 전체가 보이게 (걸린 채로 두려면 이 두 줄을 지운다)
+    if (f) f.remove();                                    // 출석부(DB) 에 필터가 남아 있어도 사본은 전체로 시작한다
     done = dgaFreeze_(copy, src.values, src.formulas);
+    var first = layout.head + 2;
+    copy.getRange(first, layout.note + 1, src.values.length - first + 1, 1).clearContent();
+    if (layout.head) copy.getRange(layout.head, layout.note + 1).setValue(week.pick.name);
+    copy.setName(week.name);
+  } catch (e) {
+    try { ss.deleteSheet(copy); } catch (e2) {}           // 반쯤 된 탭을 남기지 않는다
+    throw e;
+  }
+  dgaShow_(ss, copy);
+  return {
+    sheet: copy,
+    message: "'" + week.name + "' 탭을 만들었습니다 (" + week.pick.date + ' 수업 · 메모 열은 비움 · 수식 ' + done.formulas + '칸은 값으로).\n' +
+             '만든 뒤에 출석부(DB) 에서 바뀐 출석은 이 탭에 따라오지 않습니다.' +
+             (done.errors ? '\n⚠️ 출석부(DB) 에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '')
+  };
+}
+
+// 이번 주(가장 최근 강의)와 그 사본 탭. sheet 는 아직 안 만들었으면 null.
+function dgaThisWeek_(ss) {
+  var src = dgaRead_(ss), pick = dgaLatest_(src.layout);
+  if (!pick) throw new Error('지난 수업 날짜를 찾지 못했습니다.');
+  var name = '출석부(' + pick.name + ')';
+  return { src: src, pick: pick, name: name, sheet: ss.getSheetByName(name) };
+}
+
+// 지금 보고 있는 탭이 주차 사본이면 그것, 아니면 이번 주 사본 (없으면 null)
+function dgaWeekSheet_(ss) {
+  var active = ss.getActiveSheet();
+  return active && DGA_WEEK_TAB.test(active.getName()) ? active : dgaThisWeek_(ss).sheet;
+}
+
+function dgaShow_(ss, sheet) {
+  if (sheet.isSheetHidden()) sheet.showSheet();
+  ss.setActiveSheet(sheet);
+}
+
+// 메뉴가 부르는 일을 감싼다. 멈춘 이유가 잠깐 떴다 사라지지 않게 창으로 보여 준다.
+function dgaTry_(title, work) {
+  var ui = SpreadsheetApp.getUi();
+  try { return work(ui, title); }
+  catch (e) {
+    ui.alert(title, '❌ 하지 못했습니다.\n\n' + e.message, ui.ButtonSet.OK);
+    return '실패: ' + e.message;
+  }
+}
+
+// ============================================================================
+// 내보내기
+// ============================================================================
+
+// 주차 사본 탭(sheet)을 보기용 시트에 값만 내보낸다. 메모 · 필터 · 정렬은 보이는 그대로 간다.
+// ⚠️ 사본이 없으면 출석부(DB) 로 대신하지 않는다 — 메모 없는 탭이 먼저 내보낸 것을 덮는다.
+function dgaCopy_(sheet) {
+  var ss = SpreadsheetApp.getActive();
+  var props = PropertiesService.getScriptProperties();
+  var targetId = props.getProperty(DGA_PROP_TARGET);
+  if (!targetId) return { message: '보기용 시트가 정해지지 않아 건너뜁니다.' };
+  var roster = dgaRead_(ss).layout;
+  dgaCheckCourse_(roster, props);                         // 다른 과정의 시트면 여기서 멈춘다
+  if (!sheet) return { message: "이번 주 사본 탭이 없어 내보내지 않았습니다. '1. 이번 주 사본 만들기' 를 먼저 하세요." };
+
+  var name = sheet.getName(), src = dgaReadSheet_(sheet);
+  var target = SpreadsheetApp.openById(targetId);
+  var copy = sheet.copyTo(target);                        // 서식 · 조건부서식 · 열 너비 · 필터 · 틀 고정까지 옮긴다
+  var done;
+  try {
+    done = dgaFreeze_(copy, src.values, src.formulas);
+    if (copy.isSheetHidden()) copy.showSheet();
   } catch (e) {
     try { target.deleteSheet(copy); } catch (e2) {}       // 반쯤 된 탭을 남기지 않는다. 먼저 있던 탭은 그대로다
     throw e;
@@ -152,12 +248,12 @@ function dgaCopy_() {
   var old = target.getSheetByName(name);
   if (old) target.deleteSheet(old);                       // 새 탭이 다 된 뒤에만 옛 탭을 지운다
   copy.setName(name);
-  props.setProperty(DGA_PROP_DATES, JSON.stringify(dgaKeys_(src.layout)));
+  props.setProperty(DGA_PROP_DATES, JSON.stringify(dgaKeys_(roster)));
 
   return {
     name: name,
     message: target.getName() + " 에 '" + name + "' 탭을 " + (old ? '최신으로 바꿨습니다' : '만들었습니다') +
-             ' (' + pick.date + ' 수업 기준, 수식 ' + done.formulas + '칸을 값으로).' +
+             (done.formulas ? ' (수식 ' + done.formulas + '칸을 값으로)' : '') + '.' +
              (done.errors ? '\n⚠️ 작업 시트에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '')
   };
 }
@@ -178,7 +274,7 @@ function dgaFreeze_(copy, values, formulas) {
 
   var left = 0, errors = 0;
   range.getFormulas().forEach(function (row) { row.forEach(function (f) { if (f !== '') left++; }); });
-  if (left) throw new Error('보기용 탭에 수식이 ' + left + '칸 남아 멈췄습니다.');
+  if (left) throw new Error('복사한 탭에 수식이 ' + left + '칸 남아 멈췄습니다.');
   values.forEach(function (row) { row.forEach(function (v) { if (/^(#(REF|N\/A|VALUE|NAME\?|ERROR|DIV\/0)!?|Loading\.\.\.|로드 중)/.test(String(v))) errors++; }); });
   return { formulas: n, errors: errors };
 }
@@ -241,7 +337,7 @@ function dgaMoveOld_(ss, target, start) {
   var moved = [], skipped = [], errors = 0, imports = 0;
   for (var i = 0; i < tabs.length; i++) {
     var sh = tabs[i], name = sh.getName();
-    // 보기용 시트에 같은 이름이 있으면 건너뛴다 — 이미 옮겼거나 매주 자동 보관이 만든 탭이다.
+    // 보기용 시트에 같은 이름이 있으면 건너뛴다 — 이미 옮겼거나 내보낸 탭이다.
     // 그래서 여러 번 눌러도 늘지 않고, 한도에 걸려 멈춘 뒤 다시 누르면 남은 것부터 한다.
     if (target.getSheetByName(name)) { skipped.push(name); continue; }
     if (moved.length && Date.now() - start > DGA_MOVE_BUDGET_MS) {
@@ -253,9 +349,7 @@ function dgaMoveOld_(ss, target, start) {
     var copy = sh.copyTo(target);
     var done;
     try {
-      var f = copy.getFilter();
-      if (f) f.remove();
-      done = dgaFreeze_(copy, src.values, src.formulas);
+      done = dgaFreeze_(copy, src.values, src.formulas);  // 필터 · 정렬은 사본에 걸린 그대로 간다
     } catch (e) {
       try { target.deleteSheet(copy); } catch (e2) {}     // 반쯤 된 탭을 남기지 않는다
       throw new Error("'" + name + "' 을 옮기다 멈췄습니다. 그 앞의 " + moved.length + '개는 옮겨졌습니다.\n' + e.message);
@@ -279,11 +373,13 @@ function dgaMoveReport_(moved, skipped, errors, imports, rest) {
   return { moved: moved, skipped: skipped, rest: rest, message: L.join('\n') };
 }
 
-// 옮길 탭 — 이름이 DGA_OLD_TAB_PATTERNS 중 하나에 맞는 탭 (숨김 탭 포함). 출석부 탭 자체는 빼고.
+// 옮길 탭 — 이름이 DGA_OLD_TAB_PATTERNS 중 하나에 맞는 탭 (숨김 탭 포함).
+// 출석부 탭 자체와 **이번 주 사본**(아직 메모를 적는 중이다)은 뺀다.
 function dgaOldTabs_(ss) {
+  var now = dgaThisWeek_(ss).name;
   return ss.getSheets().filter(function (sh) {
     var n = sh.getName();
-    return n !== DGA_ROSTER_TAB && DGA_OLD_TAB_PATTERNS.some(function (p) { return p.test(n); });
+    return n !== DGA_ROSTER_TAB && n !== now && DGA_OLD_TAB_PATTERNS.some(function (p) { return p.test(n); });
   });
 }
 
@@ -432,15 +528,34 @@ function dgaKeptLines_(plan) {
 // 결석자 · 특이사항 확인 (필터)
 // ============================================================================
 
-// 메모가 있거나, 고른 수업이 DGA_FLAG_STATUS 인 줄만 보이게 한다.
-// 고른 수업 = A2 에 적은 강의 ('35강' · '35' · '12/20'). 비어 있으면 가장 최근 수업 (dgaPick_).
-// 필터는 A2 를 고쳐도 저절로 안 바뀐다 — 고친 뒤 메뉴를 다시 누른다.
-// ⚠️ 시트 기본 필터라 이 탭을 보는 모두에게 걸리고, 먼저 걸려 있던 필터는 없어진다.
-// ⚠️ 필터가 걸린 채로 '🛠️ 출석부 관리 → 시트 자동 정리'(행 정렬)를 돌리지 않는다. 먼저 필터 해제.
+// 주차 사본에서 메모가 있거나 그 강의가 DGA_FLAG_STATUS 인 줄만 보이게 하고, 담당교역자 오름차순으로 정렬한다.
+//   · 보고 있는 탭이 주차 사본이면 그 탭, 아니면 이번 주 사본. 사본이 없으면 만들지 묻는다.
+//   · 강의는 그 탭의 A2 ('35강' · '35' · '12/20'), 비어 있으면 탭 이름의 강의 (dgaPick_).
+//   · A2 를 고쳐도 저절로 안 바뀐다 — 고친 뒤 메뉴를 다시 누른다.
+// ⚠️ 출석부(DB) 에는 걸지 않는다. 필터는 모두에게 걸리고, 정렬은 실제 행 순서를 바꾼다.
 function dgaAbsenceFilter() {
-  var ss = SpreadsheetApp.getActive();
-  var src = dgaRead_(ss), sheet = src.sheet, layout = src.layout;
-  var pick = dgaPick_(src, ss.getSpreadsheetTimeZone());  // 못 찾으면 여기서 멈춘다 — 걸려 있던 필터는 그대로
+  return dgaTry_('결석자·특이사항 확인', function (ui, title) {
+    var ss = SpreadsheetApp.getActive();
+    var sheet = dgaWeekSheet_(ss);
+    if (!sheet) {
+      var week = dgaThisWeek_(ss);
+      if (ui.alert(title, "이번 주 사본 '" + week.name + "' 탭이 없습니다. 지금 만들까요?\n(출석부(DB) 를 복사하고 메모 열을 비웁니다)",
+                   ui.ButtonSet.YES_NO) !== ui.Button.YES) return '취소';
+      sheet = dgaMakeWeek_(ss, week).sheet;
+    }
+    dgaShow_(ss, sheet);
+    var msg = dgaFilterSort_(sheet, ss.getSpreadsheetTimeZone());
+    ss.toast(msg, '결석자 · 특이사항', 10);
+    return msg;
+  });
+}
+
+function dgaFilterSort_(sheet, tz) {
+  if (sheet.getName() === DGA_ROSTER_TAB) throw new Error("'" + DGA_ROSTER_TAB + "' 탭에는 필터 · 정렬을 걸지 않습니다.");
+  var src = dgaReadSheet_(sheet);
+  var layout = src.layout = dgaLayout_(src.values, tz);
+  var pick = dgaPick_(src, tz, (sheet.getName().match(DGA_WEEK_TAB) || [])[1]);   // 못 찾으면 멈춘다 — 걸린 필터는 그대로
+  var by = src.values[layout.head].map(function (v) { return String(v).trim(); }).indexOf(DGA_SORT_HEADER);
 
   var old = sheet.getFilter();
   if (old) old.remove();
@@ -450,22 +565,24 @@ function dgaAbsenceFilter() {
   var formula = '=OR(LEN(TRIM(TO_TEXT($' + dgaCol_(layout.note + 1) + first + ')))>0, ' +
                 'REGEXMATCH(TRIM(TO_TEXT($' + dgaCol_(pick.col + 1) + first + ')), "^(' + DGA_FLAG_STATUS.join('|') + ')$"))';
   filter.setColumnFilterCriteria(layout.note + 1, SpreadsheetApp.newFilterCriteria().whenFormulaSatisfied(formula).build());
+  if (by !== -1) filter.sort(by + 1, true);
 
   var n = 0;
   for (var r = layout.head + 1; r < src.values.length; r++) {
     if (String(src.values[r][layout.note]).trim() || DGA_FLAG_STATUS.indexOf(String(src.values[r][pick.col]).trim()) !== -1) n++;
   }
-  var msg = pick.name + ' (' + pick.date + ' · ' + pick.from + ') 기준 ' + n + '줄만 보입니다. 이 탭을 보는 모두에게 걸립니다. 다 보면 필터 해제를 누르세요.';
-  ss.toast(msg, '결석자 · 특이사항', 10);
-  return msg;
+  return "'" + sheet.getName() + "' — " + pick.name + ' (' + pick.date + ' · ' + pick.from + ') 기준 ' + n + '줄, ' +
+         (by !== -1 ? DGA_SORT_HEADER + ' 순입니다.' : "'" + DGA_SORT_HEADER + "' 열이 없어 정렬은 못 했습니다.") + ' 전체를 보려면 필터 해제를 누르세요.';
 }
 
+// 보고 있는 탭의 필터를 푼다. 없으면 출석부(DB) 에 남은 것을 푼다 (v3 까지는 거기에 걸었다).
 function dgaAbsenceFilterClear() {
   var ss = SpreadsheetApp.getActive();
-  var sheet = ss.getSheetByName(DGA_ROSTER_TAB);
+  var active = ss.getActiveSheet(), roster = ss.getSheetByName(DGA_ROSTER_TAB);
+  var sheet = active && active.getFilter() ? active : roster;
   var f = sheet && sheet.getFilter();
   if (f) f.remove();
-  var msg = f ? '필터를 풀었습니다.' : '걸린 필터가 없습니다.';
+  var msg = f ? "'" + sheet.getName() + "' 의 필터를 풀었습니다." : '걸린 필터가 없습니다.';
   ss.toast(msg, '필터 해제', 5);
   return msg;
 }
@@ -481,9 +598,10 @@ function dgaCheck() {
     var src = dgaRead_(ss), d = src.layout.dates, pick = dgaLatest_(src.layout);
     L.push("출석부 탭: '" + DGA_ROSTER_TAB + "' · 머리글 " + (src.layout.head + 1) + '행 · 메모 ' + dgaCol_(src.layout.note + 1) + '열');
     L.push('수업 날짜: ' + d.length + '개 (' + d[0].date + ' ~ ' + d[d.length - 1].date + ')');
-    L.push('지금 보관하면: ' + (pick ? "'출석부(" + pick.name + ")' (" + pick.date + ')' : '지난 수업 없음'));
-    var chk = dgaPick_(src, ss.getSpreadsheetTimeZone());
-    L.push('결석자 확인 기준: ' + chk.name + ' (' + chk.date + ' · ' + chk.from + ')');
+    var made = pick && ss.getSheetByName('출석부(' + pick.name + ')');
+    L.push('이번 주 사본: ' + (!pick ? '지난 수업 없음' : "'출석부(" + pick.name + ")' (" + pick.date + ') ' + (made ? '있음' : '아직 없음')));
+    if (src.sheet.getFilter()) L.push("⚠️ '" + DGA_ROSTER_TAB + "' 에 필터가 걸려 있습니다 — 그 탭에서 필터 해제를 누르세요.");
+    L.push('지난 주차 탭 옮기기 대상: ' + dgaOldTabs_(ss).length + '개 (이번 주 사본은 뺀 수)');
   } catch (e) { L.push('❌ ' + e.message); }
 
   var id = PropertiesService.getScriptProperties().getProperty(DGA_PROP_TARGET);
@@ -493,8 +611,7 @@ function dgaCheck() {
     catch (e) { L.push('보기용 시트: ❌ 열 수 없음'); }
   }
   var trig = ScriptApp.getProjectTriggers().filter(function (x) { return x.getHandlerFunction() === DGA_WEEKLY_FN; }).length;
-  L.push('자동 보관 (내 계정): ' + (trig ? '켜짐 · 매주 ' + dgaWhen_() : '꺼짐'));
-  L.push('지난 주차 탭 옮기기 대상: ' + dgaOldTabs_(ss).length + '개');
+  L.push('자동 내보내기 (내 계정): ' + (trig ? '켜짐 · 매주 ' + dgaWhen_() : '꺼짐'));
 
   // 외부 파일을 가져오는 수식이 어느 탭에 몇 개나 쌓였나 (시트가 느려지는 원인)
   var heavy = [], total = 0;
@@ -592,20 +709,18 @@ function dgaLatest_(layout) {
   return { col: best.col, date: best.date, name: !best.label ? best.md : same > 1 ? best.label + ' ' + best.md : best.label };
 }
 
-// 결석자 확인에 쓸 수업. A2(강의명 줄의 .note 칸)에 적은 것을 찾고, 비어 있으면 가장 최근 수업.
+// 결석자 확인에 쓸 수업. A2(강의명 줄의 .note 칸)에 적은 것을 찾고, 비어 있으면 탭 이름의 강의(tabLecture).
 //   강의명 그대로('35강') → 숫자만('35') → 날짜('12/20' — 시트가 날짜로 바꿔 놓은 것도) → 강의명 일부 차례로 본다.
 //   '자유교제' 처럼 여러 번 있는 이름은 지난 것 중 가장 최근 것. 못 찾거나 헷갈리면 짐작하지 않고 알린다.
-function dgaPick_(src, tz) {
+function dgaPick_(src, tz, tabLecture) {
   var layout = src.layout, dates = layout.dates;
   var cell = dgaCol_(layout.note + 1) + layout.head;      // 'A2'
   var raw = layout.head ? src.values[layout.head - 1][layout.note] : '';
   var squeeze = function (v) { return String(v).replace(/\s+/g, ''); };
+  var from = cell + ' 에 적은 강의';
+  if (!(raw instanceof Date) && !squeeze(raw)) { raw = tabLecture || ''; from = '탭 이름의 강의'; }
   var want = raw instanceof Date ? '' : squeeze(raw);
-  if (!want && !(raw instanceof Date)) {
-    var last = dgaLatest_(layout);
-    if (!last) throw new Error('지난 수업 날짜를 찾지 못했습니다.');
-    return { col: last.col, date: last.date, name: last.name, from: cell + ' 가 비어 최근 수업' };
-  }
+  if (!want && !(raw instanceof Date)) throw new Error(cell + " 에 '35강' 처럼 볼 강의를 적으세요.");
 
   var hit = want ? dates.filter(function (d) { return squeeze(d.label) === want || squeeze(d.label) === want + '강'; }) : [];
   if (!hit.length) {
@@ -624,12 +739,12 @@ function dgaPick_(src, tz) {
       throw new Error(cell + " 의 '" + want + "' 에 맞는 강의가 여럿입니다 (" + names.slice(0, 5).join(', ') + (names.length > 5 ? ' …' : '') + "). '35강' 처럼 정확히 적으세요.");
     }
   }
-  if (!hit.length) throw new Error(cell + " 의 '" + want + "' 에 맞는 강의를 찾지 못했습니다. '35강' 이나 '12/20' 처럼 적거나, 비우면 최근 수업으로 봅니다.");
+  if (!hit.length) throw new Error(cell + " 의 '" + want + "' 에 맞는 강의를 찾지 못했습니다. '35강' 이나 '12/20' 처럼 적으세요.");
 
   var today = dgaToday_();
   var past = hit.filter(function (d) { return d.date <= today; });
   var best = past.length ? past.reduce(function (a, b) { return b.date > a.date ? b : a; }) : hit[0];
-  return { col: best.col, date: best.date, name: best.label || best.md, from: cell + ' 에 적은 강의' };
+  return { col: best.col, date: best.date, name: best.label || best.md, from: from };
 }
 
 function dgaToday_() { return Utilities.formatDate(new Date(), DGA_TZ, 'yyyy-MM-dd'); }
