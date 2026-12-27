@@ -4,19 +4,21 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v2 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · '옮긴 원본 탭 지우기' 추가)
 //   dgArchive v1 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12 · classfinder archiveAttendance.js 에서 옮김)
 //
 // 매주 출석부(DB) 탭을 **다른 스프레드시트(보기용)에 값만** 보관한다. 작업 시트에는 아무것도 늘지 않는다.
 // 작업 시트 안에 주차별 사본 탭을 수식째 쌓으면 사람마다 IMPORTRANGE 가 따라 들어와 시트가 무거워진다.
 // classfinder 는 8,000개에서 열기가 2~3분 걸려 동기화가 실패했다. DG 는 2026-12 기준 이미 약 42,000개다
-// (결석자(N강) · 출석부(N강) 탭) — 메뉴 '지난 주차 탭 옮기기 (값만)' 로 보기용 시트에 옮긴 뒤 원본을 지운다.
+// (결석자(N강) · 출석부(N강) 탭) — 메뉴 '지난 주차 탭 옮기기 (값만)' 로 보기용 시트에 옮긴 뒤
+// '옮긴 원본 탭 지우기 (확인 후)' 로 원본을 지운다.
 //
 // ⚠️ 보기용 시트의 주소 · 실명을 이 코드나 저장소 문서 · 커밋에 적지 않는다. 주소는 메뉴 창에만
 //    붙여 넣는다 (스크립트 속성에 저장된다).
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 1;
+var DGA_VERSION = 2;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -30,6 +32,7 @@ var DGA_TZ          = 'Asia/Seoul';
 // 지난 주차 탭 옮기기에서 고르는 탭. 출석부(DB) 자체 · 출석부(테스트) 는 안 맞는다.
 var DGA_OLD_TAB_PATTERNS = [/^(결석자|출석부)\(\d+강\)$/, /^출석부\(DB\).*(백업|개편)/];
 var DGA_MOVE_BUDGET_MS = 270000;              // 4분 30초. 실행 한도(6분) 전에 멈추고 '한 번 더' 를 알린다
+var DGA_DELETE_BUDGET_MS = 180000;            // 3분. 견주기를 여기서 멈춘다 — 확인 창과 지우기에 쓸 시간을 남긴다
 // ────────────────────────────────────────────────────────────────────
 
 var DGA_PROP_TARGET = 'DG_ARCHIVE_TARGET';    // 보기용 스프레드시트 ID (코드에 적지 않고 여기 기억한다)
@@ -50,6 +53,7 @@ function dgaAddMenu() {
     .addItem('자동 보관 끄기', 'dgaArchiveOff')
     .addSeparator()
     .addItem('지난 주차 탭 옮기기 (값만)', 'dgaMoveOldTabs')
+    .addItem('옮긴 원본 탭 지우기 (확인 후)', 'dgaDeleteMovedTabs')
     .addItem('점검 (읽기만)', 'dgaCheck')
     .addToUi();
 }
@@ -213,7 +217,7 @@ function dgaCheckCourse_(layout, props) {
 
 // ============================================================================
 // 지난 주차 탭 옮기기 — 작업 시트에 쌓인 결석자(N강) · 출석부(N강) · 출석부(DB) 백업 탭을
-// 보기용 시트로 값만 옮긴다. **원본은 지우지 않는다** — 보기용에서 확인한 뒤 사람이 지운다.
+// 보기용 시트로 값만 옮긴다. **원본은 지우지 않는다** — 보기용에서 확인한 뒤 '옮긴 원본 탭 지우기' 로 지운다.
 // ============================================================================
 
 function dgaMoveOldTabs() {
@@ -269,7 +273,7 @@ function dgaMoveReport_(moved, skipped, errors, imports, rest) {
   if (moved.length) L.push('옮긴 탭에 있던 IMPORTRANGE 수식 ' + imports + '개 (보기용에서는 값으로 바뀌었다)');
   if (errors) L.push('⚠️ 작업 시트에서 이미 오류였던 칸 ' + errors + '개 — 그 값 그대로 옮겼습니다.');
   if (rest) L.push('⏸ 실행 시간이 다 되어 멈췄습니다. 남은 탭 ' + rest + '개 — 메뉴를 한 번 더 누르세요.');
-  else L.push('작업 시트의 원본 탭은 그대로 있습니다. 보기용 시트에서 내용을 확인한 뒤 작업 시트에서 지우세요.');
+  else L.push("다 옮겼습니다. 작업 시트의 원본 탭은 그대로 있습니다. 보기용 시트에서 내용을 확인한 뒤 '옮긴 원본 탭 지우기' 를 누르세요.");
   return { moved: moved, skipped: skipped, rest: rest, message: L.join('\n') };
 }
 
@@ -279,6 +283,147 @@ function dgaOldTabs_(ss) {
     var n = sh.getName();
     return n !== DGA_ROSTER_TAB && DGA_OLD_TAB_PATTERNS.some(function (p) { return p.test(n); });
   });
+}
+
+// ============================================================================
+// 옮긴 원본 탭 지우기 — 옮길 탭은 거의 다 숨김 탭이라 손으로 지우려면 하나씩 꺼내야 한다.
+// 보기용 사본과 **똑같은 탭만** 고르고, 목록을 보여 준 뒤 '예' 를 눌러야 지운다.
+// 조금이라도 확실하지 않으면 남기고 이유를 알린다. 되찾기: 파일 → 버전 기록
+// ============================================================================
+
+function dgaDeleteMovedTabs() {
+  var ui = SpreadsheetApp.getUi();
+  var ss = SpreadsheetApp.getActive();
+  var title = '옮긴 원본 탭 지우기';
+  var targetId = PropertiesService.getScriptProperties().getProperty(DGA_PROP_TARGET);
+  if (!targetId) {
+    var no = '보기용 시트가 아직 없습니다. 보기용 시트 지정 → 지난 주차 탭 옮기기를 먼저 하세요.';
+    ui.alert(title, no, ui.ButtonSet.OK);
+    return no;
+  }
+  var target = SpreadsheetApp.openById(targetId);
+  var plan = dgaDeletePlan_(ss, target, Date.now());
+  var kept = dgaKeptLines_(plan);
+  if (!plan.del.length) {
+    var none = '지울 탭이 없습니다.' + kept;
+    ui.alert(title, none, ui.ButtonSet.OK);
+    return none;
+  }
+  var ask = "보기용 시트('" + target.getName() + "')의 사본과 똑같은 탭 " + plan.del.length + '개를 이 작업 시트에서 지웁니다.\n\n' +
+            plan.del.join(', ') + '\n' + kept +
+            '\n\n⚠️ 이 시트를 쓰는 모두에게서 사라집니다. 다른 스프레드시트 파일이 이 탭을 끌어다 쓰는지는 알 수 없습니다.\n\n지울까요?';
+  if (ui.alert(title, ask, ui.ButtonSet.YES_NO) !== ui.Button.YES) return '취소 — 지운 탭이 없습니다.';
+
+  var res = dgaDeleteTabs_(ss, target, plan.del);
+  var msg = '지운 탭 ' + res.deleted.length + '개' + (res.deleted.length ? ': ' + res.deleted.join(', ') : '') +
+            dgaKeptLines_({ keep: plan.keep.concat(res.failed), rest: plan.rest }) +
+            '\n\n점검 (읽기만) 을 눌러 IMPORTRANGE 수가 줄었는지 보세요.';
+  ui.alert(title, msg, ui.ButtonSet.OK);
+  return msg;
+}
+
+// 화면 없이 고르기만 한다. { del: [이름], keep: [{ name, why }], rest: 시간이 없어 못 견준 수 }
+function dgaDeletePlan_(ss, target, start) {
+  var tabs = dgaOldTabs_(ss);
+  var refs = dgaReferences_(ss, tabs.map(function (t) { return t.getName(); }));
+  var del = [], keep = [], rest = 0;
+  for (var i = 0; i < tabs.length; i++) {
+    if (i && Date.now() - start > DGA_DELETE_BUDGET_MS) { rest = tabs.length - i; break; }
+    var name = tabs[i].getName(), why = dgaWhyKeep_(tabs[i], target.getSheetByName(name));
+    if (why) keep.push({ name: name, why: why });
+    else del.push(name);
+  }
+  // 남는 탭의 수식이 쓰는 탭은 지우지 않는다. 그래서 남게 된 탭이 또 다른 탭을 쓸 수 있어 안 바뀔 때까지 되풀이한다.
+  for (var again = true; again;) {
+    again = false;
+    for (var j = del.length - 1; j >= 0; j--) {
+      var users = (refs[del[j]] || []).filter(function (n) { return del.indexOf(n) === -1; });
+      if (!users.length) continue;
+      keep.push({ name: del[j], why: "'" + users[0] + "' 탭의 수식이 씁니다" });
+      del.splice(j, 1);
+      again = true;
+    }
+  }
+  return { del: del, keep: keep, rest: rest };
+}
+
+// 지우면 안 되는 이유. 없으면 ''. 내용(이름 · 연락처)은 적지 않고 칸 주소만 알린다.
+function dgaWhyKeep_(sheet, copy) {
+  if (!copy) return '보기용 시트에 없습니다';
+  var a = dgaTabData_(sheet), b = dgaTabData_(copy);
+  if (b.formulas.some(function (row) { return row.some(function (f) { return f !== ''; }); })) {
+    return '보기용 탭에 수식이 있습니다 (값만 옮긴 탭이 아님)';
+  }
+  var diff = dgaDiff_(a.values, b.values);
+  if (diff.n) return '값이 ' + diff.n + '칸 다릅니다 (' + diff.at.join(', ') + (diff.n > diff.at.length ? ' …' : '') + ')';
+  diff = dgaDiff_(a.notes, b.notes);
+  if (diff.n) return '셀 노트가 ' + diff.n + '칸 다릅니다 (' + diff.at.join(', ') + (diff.n > diff.at.length ? ' …' : '') + ')';
+  return '';
+}
+
+function dgaTabData_(sheet) {
+  var range = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns());
+  return { values: range.getValues(), formulas: range.getFormulas(), notes: range.getNotes() };
+}
+
+// 두 표에서 다른 칸 수와 앞의 세 칸 주소. 크기가 다르면 없는 칸은 빈칸으로 본다.
+function dgaDiff_(a, b) {
+  var n = 0, at = [];
+  var rows = Math.max(a.length, b.length), cols = Math.max(a[0].length, b[0].length);
+  for (var r = 0; r < rows; r++) {
+    for (var c = 0; c < cols; c++) {
+      var x = a[r] && a[r][c] !== undefined ? a[r][c] : '', y = b[r] && b[r][c] !== undefined ? b[r][c] : '';
+      if (x === y || (x instanceof Date && y instanceof Date && x.getTime() === y.getTime())) continue;
+      n++;
+      if (at.length < 3) at.push(dgaCol_(c + 1) + (r + 1));
+    }
+  }
+  return { n: n, at: at };
+}
+
+// 탭 이름 → 그 이름을 수식에 쓰는 다른 탭들. INDIRECT("탭 이름!A1") 처럼 글자로 적은 것도 걸린다.
+function dgaReferences_(ss, names) {
+  var refs = {};
+  ss.getSheets().forEach(function (sh) {
+    var text = '';
+    try {
+      sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), Math.max(sh.getLastColumn(), 1)).getFormulas().forEach(function (row) {
+        row.forEach(function (f) { if (f) text += f + '\n'; });
+      });
+    } catch (e) {
+      if (sh.getType && String(sh.getType()) !== 'GRID') return;   // 차트만 있는 탭에는 수식 칸이 없다
+      throw e;                                                     // 못 읽었으면 참조가 없다고 여기지 않고 멈춘다
+    }
+    if (!text) return;
+    names.forEach(function (n) {
+      if (n !== sh.getName() && text.indexOf(n.replace(/'/g, "''")) !== -1) (refs[n] = refs[n] || []).push(sh.getName());
+    });
+  });
+  return refs;
+}
+
+// 고른 탭을 지운다. 확인 창이 떠 있는 동안 바뀌었을 수 있어 탭마다 한 번 더 본다.
+function dgaDeleteTabs_(ss, target, names) {
+  var deleted = [], failed = [];
+  var allowed = dgaOldTabs_(ss).map(function (t) { return t.getName(); });
+  names.forEach(function (name) {
+    var sh = ss.getSheetByName(name);
+    if (!sh) return;                                               // 그새 다른 사람이 지웠다
+    if (name === DGA_ROSTER_TAB || allowed.indexOf(name) === -1) { failed.push({ name: name, why: '옮길 탭이 아닙니다' }); return; }
+    if (!target.getSheetByName(name)) { failed.push({ name: name, why: '보기용 시트에 없습니다' }); return; }
+    try { ss.deleteSheet(sh); deleted.push(name); }
+    catch (e) { failed.push({ name: name, why: '지우지 못했습니다 — ' + e.message }); }
+  });
+  return { deleted: deleted, failed: failed };
+}
+
+function dgaKeptLines_(plan) {
+  var L = '';
+  if (plan.keep.length) {
+    L += '\n남기는 탭 ' + plan.keep.length + '개:' + plan.keep.map(function (k) { return '\n  · ' + k.name + ' — ' + k.why; }).join('');
+  }
+  if (plan.rest) L += '\n⏸ 시간이 다 되어 아직 못 견준 탭 ' + plan.rest + '개 — 끝나면 메뉴를 한 번 더 누르세요.';
+  return L;
 }
 
 // ============================================================================

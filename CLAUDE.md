@@ -4,7 +4,7 @@
 
 1. **버전은 `npm run bump` 로만 올린다.** 손으로 `?v=` 를 붙이면 node 전용 파일
    (`tests/*.mjs` · `scripts/*.mjs`)에도 붙어 쓸모없이 바뀐 파일이 되고 검증이 깨진다.
-2. **내보내기 전에 `npm test`** — 18개 스위트가 전부 통과해야 한다. `verify-db` 는 이 기계의
+2. **내보내기 전에 `npm test`** — 19개 스위트가 전부 통과해야 한다. `verify-db` 는 이 기계의
    Postgres 로 `supabase/*.sql` 을 실제로 돌린다 — **SQL 을 고치면 `tests/lib/harness.mjs` 의
    `lookupBundle`(화면 검증의 가짜 서버)도 같이 고친다.**
 3. **출석·하차 규칙의 단일 출처는 `docs/RULES.md`.** 숫자를 고칠 일이 있으면
