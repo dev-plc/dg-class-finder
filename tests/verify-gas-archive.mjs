@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { ROOT, makeReporter } from './lib/harness.mjs';
+import { ROOT, makeReporter, launch } from './lib/harness.mjs';
 
 const { ok, done } = makeReporter('출석부 보관');
 const src = readFileSync(join(ROOT, 'scripts', 'gas', 'sheet-bound', 'dgArchive.gs'), 'utf8');
@@ -102,7 +102,7 @@ const formatDate = (d, tz, f) => {
     .formatToParts(d).map(x => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 };
-const props = {}, books = {}, alerts = [], menu = [], toasts = [];
+const props = {}, books = {}, alerts = [], menu = [], toasts = [], dialogs = [];
 let active, answer = 'NO', onAsk = null;
 const ui = {
   ButtonSet: { OK: 'OK', YES_NO: 'YES_NO', OK_CANCEL: 'OK_CANCEL' }, Button: { YES: 'YES', NO: 'NO', OK: 'OK' },
@@ -112,10 +112,12 @@ const ui = {
     onAsk?.();
     return answer;
   },
+  showModalDialog: (html, title) => { dialogs.push({ html: html.html, title }); },
   createMenu: () => { const m = { addItem: (t, fn) => { menu.push([t, fn]); return m; }, addSeparator: () => m, addToUi: () => {} }; return m; },
 };
 const ctx = {
   Utilities: { formatDate },
+  HtmlService: { createHtmlOutput: (html) => { const o = { html, setWidth: () => o, setHeight: () => o }; return o; } },
   SpreadsheetApp: { getActive: () => active, flush: () => {}, openById: (id) => books[id], getUi: () => ui,
     newFilterCriteria: () => ({ whenFormulaSatisfied: (f) => ({ build: () => f }) }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
@@ -279,6 +281,51 @@ const same = (b) => JSON.stringify([b.db.values, b.db.formulas]) === b.snap && !
   b.db.values[2][1] = '교역자';                                                // 열 이름이 바뀌었다
   ctx.dgaMakeWeek();
   ok("'담당교역자' 열이 없으면 거르기만 하고 알린다", /정렬은 못 했습니다/.test(ctx.dgaAbsenceFilter()) && !!b.book.getActiveSheet().filter);
+}
+
+// ── 2-2-1. 공유내용 복사 ───────────────────────────────────────────────
+{
+  const b = rosterBook();
+  ctx.dgaShareCopy();
+  ok('공유: 사본이 없으면 만들라고 알린다', /사본 탭이 없습니다/.test(alerts[0]?.text) && !dialogs.length);
+  const w = b.db.copyTo(b.book); w.name = '출석부(12강)'; b.book.setActiveSheet(w);
+  // 열 차례가 공유 차례와 다르게: A 메모 · B 담당교역자 · C ID · D Team
+  w.values = b.db.values.map(r => r.slice()); w.values[2][3] = 'Team';
+  w.values.slice(3).forEach((r, i) => { r[0] = ''; r[3] = 'YF' + (i + 1); });
+  w.values[3][0] = '출장 <b>&"둘째 줄"\n이어서'; w.values[7][0] = ' 입원 ';
+  w.values.push(['교역자 없음', '', 'f', 'YF6', '', '', '', '', '', '']); w.formulas.push(w.values[0].map(() => ''));
+  const before = JSON.stringify(w.values), T = '\t';
+  ctx.dgaShareCopy();
+  const want = ['가목사' + T + 'YF5' + T + 'e' + T + '입원', '', '나목사' + T + 'YF3' + T + 'c', '',
+    '다목사' + T + 'YF1' + T + 'a' + T + '출장 <b>&"둘째 줄" 이어서', '', T + 'YF6' + T + 'f' + T + '교역자 없음'].join('\n');
+  const got = ctx.dgaShareText_(w, 'Asia/Seoul');
+  ok('공유: 담당교역자 · Team · ID · .note 차례, 교역자가 바뀔 때마다 빈 줄', got.text === want, JSON.stringify(got.text));
+  ok('공유: 시트는 안 바꾼다 (정렬 · 필터 없음)', JSON.stringify(w.values) === before && !w.filter);
+  ctx.dgaAbsenceFilter();
+  ok('공유: 2번 메뉴에서 보이는 줄과 같은 사람', [...got.text.matchAll(/\tYF\d\t(\w)/g)].map(m => m[1]).sort().join('') === [...ids(w)].sort().join(''), ids(w));
+
+  // 진짜 브라우저에서 창을 띄우고 '복사' 를 눌러 다른 칸에 붙여 본다 (구글처럼 iframe 안에서)
+  const browser = await launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<textarea id="paste"></textarea><iframe id="d" sandbox="allow-scripts allow-same-origin allow-modals" style="width:720px;height:520px"></iframe>');
+    await page.evaluate((h) => { document.getElementById('d').srcdoc = h; }, dialogs.at(-1).html);
+    const f = page.frameLocator('#d');
+    await f.locator('#b').click();
+    ok('공유: 복사했다고 알린다', /복사했습니다/.test(await f.locator('#m').textContent()));
+    await page.locator('#paste').click();
+    await page.keyboard.press('ControlOrMeta+V');
+    const pasted = await page.locator('#paste').inputValue();
+    ok('공유: 붙여 넣은 글이 그대로다 (탭 · 빈 줄 · <b> · 따옴표)', pasted === want, JSON.stringify(pasted));
+    if (process.env.DG_SHARE_SHOT) await page.locator('#d').screenshot({ path: process.env.DG_SHARE_SHOT });
+  } finally { await browser.close(); }
+
+  w.values[2][3] = '조'; alerts.length = 0;
+  ctx.dgaShareCopy();
+  ok('공유: 열 이름이 바뀌었으면 어느 열인지 알린다', /'Team' 머리글을 찾지 못했습니다/.test(alerts[0]?.text), alerts[0]?.text);
+  w.values = w.values.slice(0, 3).concat([['', '가목사', 'z', 'YF1', 'O', 'O', 'O', 'O', 'O', 'O']]); w.values[2][3] = 'Team'; alerts.length = 0; dialogs.length = 0;
+  ctx.dgaShareCopy();
+  ok('공유: 해당하는 줄이 없으면 빈 창 대신 알린다', /줄이 없습니다/.test(alerts[0]?.text) && !dialogs.length);
 }
 
 // ── 2-3. 과제제출.gs — A2 에 강의명이 있어도 진짜 출석 열을 찾는다 ─────────

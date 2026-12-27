@@ -4,6 +4,7 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v6 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · '4. 공유내용 복사' 추가)
 //   dgArchive v5 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 빠르게: 손으로 만든 사본은 정렬 전에 수식을
 //     값으로(물어보고) · 머리글만 필요할 때 출석부(DB) 를 통째로 안 읽음 · 걸린 시간을 단계별로 보여 줌)
 //   dgArchive v4 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 주차 사본 흐름에 맞춤: 사본 만들기 ·
@@ -32,13 +33,15 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 5;
+var DGA_VERSION = 6;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
 var DGA_ID_HEADER   = 'ID';                   // 머리글 줄을 찾는 열 이름 (위 10줄 안)
 var DGA_NOTE_HEADER = '.note';                // 특이사항 메모 열
 var DGA_SORT_HEADER = '담당교역자';           // 결석자 확인 뒤 오름차순으로 정렬하는 열
+var DGA_SHARE_HEADERS = ['담당교역자', 'Team', 'ID', '.note'];   // 공유내용 복사의 열 차례
+var DGA_SHARE_SEP   = '\t';                   // 열 사이. 탭 = 시트에서 셀을 복사한 것과 같다 (시트에 붙이면 칸이 나뉜다)
 var DGA_WEEK_TAB    = /^(?:출석부|결석자)\((\d+(?:-\d+)?강)\)$/;   // 주차 사본 탭 이름. 괄호 안이 강의명
 var DGA_SKIP_LABELS = ['휴강', '자유교제'];   // 보관할 강의로 고르지 않는 강의명
 var DGA_FLAG_STATUS = ['X', 'x', '과제'];     // 결석자 확인에 걸리는 값
@@ -64,6 +67,7 @@ function dgaAddMenu() {
     .addItem('1. 이번 주 사본 만들기', 'dgaMakeWeek')
     .addItem('2. 결석자·특이사항 확인 (담당교역자 순)', 'dgaAbsenceFilter')
     .addItem('3. 보기용으로 내보내기', 'dgaArchiveNow')
+    .addItem('4. 공유내용 복사', 'dgaShareCopy')
     .addItem('필터 해제', 'dgaAbsenceFilterClear')
     .addSeparator()
     .addItem('보기용 시트 지정 (과정마다 한 번)', 'dgaSetTarget')
@@ -627,12 +631,78 @@ function dgaFilterSort_(sheet, tz, src) {
   filter.setColumnFilterCriteria(layout.note + 1, SpreadsheetApp.newFilterCriteria().whenFormulaSatisfied(formula).build());
   if (by !== -1) filter.sort(by + 1, true);
 
-  var n = 0;
-  for (var r = layout.head + 1; r < src.values.length; r++) {
-    if (String(src.values[r][layout.note]).trim() || DGA_FLAG_STATUS.indexOf(String(src.values[r][pick.col]).trim()) !== -1) n++;
-  }
+  var n = dgaFlagged_(src.values, layout, pick).length;
   return "'" + sheet.getName() + "' — " + pick.name + ' (' + pick.date + ' · ' + pick.from + ') 기준 ' + n + '줄, ' +
          (by !== -1 ? DGA_SORT_HEADER + ' 순입니다.' : "'" + DGA_SORT_HEADER + "' 열이 없어 정렬은 못 했습니다.") + ' 전체를 보려면 필터 해제를 누르세요.';
+}
+
+// 메모가 있거나 그 강의가 DGA_FLAG_STATUS 인 줄 (위 필터에서 보이는 줄과 같다)
+function dgaFlagged_(values, layout, pick) {
+  return values.slice(layout.head + 1).filter(function (row) {
+    return String(row[layout.note]).trim() || DGA_FLAG_STATUS.indexOf(String(row[pick.col]).trim()) !== -1;
+  });
+}
+
+// ============================================================================
+// 공유내용 복사 — 결석자 · 특이사항 줄을 '담당교역자 · Team · ID · .note' 글로 만든다
+// ============================================================================
+
+// 시트는 읽기만 한다. 스크립트는 클립보드에 직접 못 쓰므로 창을 띄우고 거기서 '복사' 를 누른다.
+// 내용(실명)은 그 창에만 있다 — 로그에 찍지 않는다.
+function dgaShareCopy() {
+  return dgaTry_('공유내용 복사', function (ui, title) {
+    var ss = SpreadsheetApp.getActive();
+    var sheet = dgaWeekSheet_(ss);
+    if (!sheet) throw new Error("이번 주 사본 탭이 없습니다. '1. 이번 주 사본 만들기' 를 먼저 하세요.");
+    var share = dgaShareText_(sheet, ss.getSpreadsheetTimeZone());
+    if (!share.n) { ui.alert(title, share.about + ' — 메모가 있거나 결석인 줄이 없습니다.', ui.ButtonSet.OK); return '없음'; }
+    ui.showModalDialog(HtmlService.createHtmlOutput(dgaShareHtml_(share)).setWidth(720).setHeight(520), title);
+    return share.about + ' ' + share.n + '줄';
+  });
+}
+
+function dgaShareText_(sheet, tz) {
+  var values = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).getValues();
+  var layout = dgaLayout_(values, tz);
+  var pick = dgaPick_({ values: values, layout: layout }, tz, (sheet.getName().match(DGA_WEEK_TAB) || [])[1]);
+  var low = function (v) { return String(v).trim().toLowerCase(); };
+  var head = values[layout.head].map(low);
+  var cols = DGA_SHARE_HEADERS.map(function (h) {
+    var c = head.indexOf(low(h));
+    if (c === -1) throw new Error("'" + h + "' 머리글을 찾지 못했습니다.");
+    return c;
+  });
+  // 메모 안의 줄바꿈은 한 칸으로 — 한 사람이 한 줄이어야 빈 줄이 교역자 경계로 읽힌다
+  var rows = dgaFlagged_(values, layout, pick).map(function (row, i) {
+    return { at: i, cells: cols.map(function (c) { return String(row[c]).replace(/\s+/g, ' ').trim(); }) };
+  });
+  // 정렬을 안 한 사본이어도 교역자끼리 모은다. 같은 교역자 안은 시트 차례 그대로, 교역자가 빈 줄은 맨 뒤
+  rows.sort(function (a, b) {
+    var x = a.cells[0], y = b.cells[0];
+    if (x === y) return a.at - b.at;
+    return !x ? 1 : !y ? -1 : x < y ? -1 : 1;
+  });
+  var lines = [];
+  rows.forEach(function (r, i) {
+    if (i && r.cells[0] !== rows[i - 1].cells[0]) lines.push('');
+    lines.push(r.cells.join(DGA_SHARE_SEP).replace(/\s+$/, ''));
+  });
+  return { text: lines.join('\n'), n: rows.length, about: "'" + sheet.getName() + "' · " + pick.name + ' (' + pick.date + ')' };
+}
+
+function dgaShareHtml_(share) {
+  var esc = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  return '<!DOCTYPE html><html><head><base target="_top"><meta charset="utf-8"><style>' +
+    'html,body{height:100%;margin:0}body{display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:4px;font:14px/1.5 sans-serif;color:#202124}' +
+    'textarea{flex:1;resize:none;box-sizing:border-box;width:100%;padding:10px;font:14px/1.6 sans-serif;white-space:pre;overflow:auto;tab-size:12;border:1px solid #bdc1c6;border-radius:6px}' +
+    '.bar{display:flex;align-items:center;gap:12px}button{font:inherit;font-weight:600;padding:8px 22px;border:0;border-radius:6px;background:#1a73e8;color:#fff;cursor:pointer}' +
+    '</style></head><body><div>' + esc(share.about) + ' · ' + share.n + '줄. 고칠 것이 있으면 여기서 고친 뒤 복사하세요 (시트는 안 바뀝니다).</div>' +
+    '<textarea id="t" spellcheck="false">' + esc(share.text) + '</textarea>' +
+    '<div class="bar"><button id="b" type="button">복사</button><span id="m" role="status"></span></div>' +
+    '<script>var t=document.getElementById("t"),m=document.getElementById("m");' +
+    'document.getElementById("b").onclick=function(){t.focus();t.select();var ok=false;try{ok=document.execCommand("copy");}catch(e){}' +
+    'm.textContent=ok?"복사했습니다. 붙여 넣으세요.":"복사하지 못했습니다. Ctrl+C (맥은 ⌘C) 를 누르세요.";};' +
+    't.focus();t.select();</' + 'script></body></html>';
 }
 
 // 보고 있는 탭의 필터를 푼다. 없으면 출석부(DB) 에 남은 것을 푼다 (v3 까지는 거기에 걸었다).
