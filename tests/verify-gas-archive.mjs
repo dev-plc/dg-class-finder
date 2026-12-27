@@ -3,6 +3,8 @@
 // 지우기는 되돌리기 어렵다. 보기용 사본과 한 칸이라도 다르거나, 노트가 다르거나, 남는 탭의
 // 수식이 쓰거나, 끝까지 못 견줬으면 남아야 한다. '예' 를 누르기 전에는 하나도 지우지 않는다.
 //
+// 결석자 확인(필터)은 A2 에 적은 강의를 따른다. 그 A2 를 과제제출.gs 가 출석 열로 착각하지 않는지도 본다.
+//
 // verify-gas-lunch 처럼 구글 전역만 가짜로 채워 코드를 그대로 돌린다. 실제 시트가 아니다.
 // 탭 이름 · 명단은 지어낸 것이다.
 
@@ -27,7 +29,7 @@ class Sheet {
   getMaxColumns() { return this.values[0].length; }
   getLastRow() { return this.values.length; }
   getLastColumn() { return this.values[0].length; }
-  getFilter() { return null; }
+  getFilter() { return this.filter || null; }
   isSheetHidden() { return this.hidden; }
   showSheet() { this.hidden = false; }
   getRange(r, c, nr, nc) {
@@ -37,6 +39,10 @@ class Sheet {
       getValues: () => cut(sh.values),
       getFormulas: () => { if (sh.unreadable) throw new Error('읽을 수 없음'); return cut(sh.formulas); },
       getNotes: () => cut(sh.notes),
+      getValue: () => sh.values[r - 1][c - 1],
+      setValue: (v) => { sh.values[r - 1][c - 1] = v; },
+      createFilter: () => (sh.filter = { top: r, criteria: {}, remove: () => { sh.filter = null; },
+        setColumnFilterCriteria(col, crit) { this.criteria[col] = crit; } }),
       setValues: (block) => block.forEach((row, i) => row.forEach((v, j) => {
         const R = r - 1 + i, C = c - 1 + j;
         sh.values[R][C] = typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v;
@@ -64,7 +70,7 @@ class Book {
   getSheetByName(n) { return this.sheets.find(s => s.name === n) || null; }
   deleteSheet(s) { if (s.locked) throw new Error('보호된 시트'); this.sheets = this.sheets.filter(x => x !== s); }
   getSpreadsheetTimeZone() { return 'Asia/Seoul'; }
-  toast() {}
+  toast(text) { toasts.push(text); }
   names() { return this.sheets.map(s => s.name); }
 }
 
@@ -75,7 +81,7 @@ const formatDate = (d, tz, f) => {
     .formatToParts(d).map(x => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 };
-const props = {}, books = {}, alerts = [], menu = [];
+const props = {}, books = {}, alerts = [], menu = [], toasts = [];
 let active, answer = 'NO', onAsk = null;
 const ui = {
   ButtonSet: { OK: 'OK', YES_NO: 'YES_NO', OK_CANCEL: 'OK_CANCEL' }, Button: { YES: 'YES', NO: 'NO', OK: 'OK' },
@@ -89,7 +95,8 @@ const ui = {
 };
 const ctx = {
   Utilities: { formatDate },
-  SpreadsheetApp: { getActive: () => active, flush: () => {}, openById: (id) => books[id], getUi: () => ui },
+  SpreadsheetApp: { getActive: () => active, flush: () => {}, openById: (id) => books[id], getUi: () => ui,
+    newFilterCriteria: () => ({ whenFormulaSatisfied: (f) => ({ build: () => f }) }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
   ScriptApp: { getProjectTriggers: () => [] }, Logger: { log: () => {} },
   Date, JSON, Math, String, Number, Error, RegExp, Object, Array,
@@ -116,6 +123,81 @@ ok('머리글 줄 · 메모 열 · 날짜 5개', L.head === 1 && L.note === 0 &&
 const latest = (d) => { today(d); return ctx.dgaLatest_(L).name; };
 ok('자유교제 주는 건너뛰고 직전 강의', latest('2026-12-26') === '2강', latest('2026-12-26'));
 ok('수업 당일에는 그날 강의를 고른다', latest('2026-12-27') === '3강', latest('2026-12-27'));
+
+// ── 2-2. 결석자 확인 — A2 에 적은 강의를 따른다 ──────────────────────────
+{
+  const book = new Book('출석부', 'R'); active = book;
+  const row = (memo, id, ...v) => [memo, id, '이름', ...v];
+  const sheet = new Sheet(book, '출석부(DB)', [
+    ['', '', '', '1강', '2강', '자유교제', '12강', '자유교제', '3강'],
+    ['.note', 'ID', '이름', kst('2026-11-22'), kst('2026-11-29'), kst('2026-12-06'), kst('2026-12-13'), kst('2026-12-20'), kst('2027-01-03')],
+    row('', 'a', 'X', 'O', 'O', 'O', 'X', ''),
+    row('메모', 'b', 'O', 'O', 'O', 'O', 'O', ''),
+    row('', 'c', 'O', '과제', 'O', 'x', 'O', ''),
+    row('', 'd', 'O', '돌봄', 'O', 'O', 'O', ''),
+    row('', 'e', 'O', 'X', 'X', 'O', 'O', ''),
+  ]);
+  // 실제 시트처럼 한 줄 위에 'DG-2026' 표식 줄을 얹는다 → 강의명은 2행, 머리글은 3행
+  sheet.values.unshift(['DG-2026', ...Array(8).fill('')]);
+  sheet.formulas.unshift(Array(9).fill(''));
+  book.sheets.push(sheet);
+  today('2026-12-26');
+  // 필터가 보는 열과 그 메시지. A2 에 v 를 적고 메뉴를 누른 것과 같다
+  const run = (v) => {
+    sheet.values[1][0] = v;
+    try { const msg = ctx.dgaAbsenceFilter(); return { msg, f: sheet.filter.criteria[1], top: sheet.filter.top }; }
+    catch (e) { return { err: e.message }; }
+  };
+  const colOf = (r) => /TO_TEXT\(\$([B-Z]+)4\)/.exec(r.f || '')?.[1] || r.err;
+
+  let r = run('');
+  ok('A2 가 비면 가장 최근 강의 (자유교제는 건너뛴다)', colOf(r) === 'G' && /12강 \(2026-12-13 · A2 가 비어 최근 수업\) 기준 2줄/.test(r.msg), r.msg || r.err);
+  ok('필터는 머리글(3행)부터 — A2 는 늘 보인다', r.top === 3 && /\$A4/.test(r.f));
+  r = run('2강');
+  ok("A2 에 '2강' — 12강이 아니라 2강, 메모 · X · 과제 줄만", colOf(r) === 'E' && /2강 \(2026-11-29 · A2 에 적은 강의\) 기준 3줄/.test(r.msg), r.msg || r.err);
+  ok('숫자만(2) · 띄어쓰기( 2 강 )도 된다', colOf(run(2)) === 'E' && colOf(run(' 2 강 ')) === 'E');
+  ok("날짜 — '11/22' 글자, 시트가 날짜로 바꾼 값, 해가 다르게 바뀐 값", ['11/22', kst('2026-11-22'), kst('2027-11-22')].every(v => colOf(run(v)) === 'D'));
+  ok('아직 안 온 강의도 적으면 그 열을 본다', colOf(run('3강')) === 'I');
+  ok('자유교제처럼 여럿이면 지난 것 중 가장 최근', colOf(run('자유교제')) === 'H', colOf(run('자유교제')));
+  ok('이름 일부도 하나로 정해지면 된다', colOf(run('교제')) === 'H');
+
+  run('2강');
+  const before = sheet.filter;
+  const miss = run('99강'), many = run('강');
+  ok('없는 강의면 짐작하지 않고 알린다', /A2 의 '99강' 에 맞는 강의를 찾지 못했습니다/.test(miss.err), miss.err);
+  ok('여러 강의에 맞으면 정확히 적으라고 한다', /여럿입니다/.test(many.err), many.err);
+  ok('못 찾았을 때 걸려 있던 필터는 그대로', sheet.filter === before);
+  sheet.values[1][0] = '2강';
+  ctx.dgaCheck();
+  ok('점검이 지금 기준을 보여 준다', /결석자 확인 기준: 2강/.test(alerts.at(-1).text) && !/❌/.test(alerts.at(-1).text), alerts.at(-1).text.split('\n').find(l => /기준/.test(l)));
+
+  // 보관할 강의는 A2 와 상관없다
+  ok('보관은 A2 를 안 본다 — 늘 최근 강의', ctx.dgaLatest_(ctx.dgaRead_(book).layout).name === '12강');
+}
+
+// ── 2-3. 과제제출.gs — A2 에 강의명이 있어도 진짜 출석 열을 찾는다 ─────────
+{
+  const hw = { SpreadsheetApp: { getActiveSpreadsheet: () => active, getUi: () => ui }, String };
+  vm.createContext(hw);
+  vm.runInContext(readFileSync(join(ROOT, 'scripts', 'gas', 'sheet-bound', '과제제출.gs'), 'utf8'), hw);
+  const setup = () => {
+    const book = new Book('출석부', 'R'); active = book;
+    const pad = (a, n) => [...a, ...Array(n - a.length).fill('')];
+    const db = new Sheet(book, '출석부(DB)', [
+      pad(['DG-2026'], 18), [...pad(['35강'], 16), '34강', '35강'], [...pad(['.note'], 9), 'ID', ...Array(6).fill(''), 'd1', 'd2'],
+      [...pad([''], 9), '가나1111', ...Array(6).fill(''), 'X', 'X'],
+    ]);
+    const form = new Sheet(book, '과제제출', [Array(7).fill('h'), ['', '', '가나 1111', '', '', '35강', '과제+소감문']]);
+    for (const s of [db, form]) { s.getDataRange = () => s.getRange(1, 1, s.getMaxRows(), s.getMaxColumns()); book.sheets.push(s); }
+    return { db, form };
+  };
+  let { db, form } = setup();
+  hw.processAttendance(form, 2);
+  ok("A2 가 '35강' 이어도 과제가 35강 칸에 들어간다", db.values[3][17] === '과제' && db.values[3][16] === 'X' && db.values[3][0] === '', JSON.stringify([db.values[3][0], db.values[3][16], db.values[3][17]]));
+  ({ db, form } = setup());
+  hw.syncAllAttendance();
+  ok("'전체 결석 일괄 동기화' 도 같다", db.values[3][17] === '과제' && db.values[3][0] === '');
+}
 
 // ── 3. 옮기기 ────────────────────────────────────────────────────────
 // 4×4 탭: B 는 IMPORTRANGE, C 는 글자 '0101', D 는 날짜. A2 에 노트가 하나 있다.

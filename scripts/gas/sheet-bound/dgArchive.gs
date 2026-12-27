@@ -4,6 +4,8 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v3 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 결석자 확인이 A2 에 적은 강의를 따른다)
+//     ⚠️ 과제제출.gs 도 같이 바꿔 붙인다 — 옛것은 A2 의 '35강' 을 출석 열로 착각한다
 //   dgArchive v2 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · '옮긴 원본 탭 지우기' 추가)
 //   dgArchive v1 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12 · classfinder archiveAttendance.js 에서 옮김)
 //
@@ -18,7 +20,7 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 2;
+var DGA_VERSION = 3;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -430,14 +432,15 @@ function dgaKeptLines_(plan) {
 // 결석자 · 특이사항 확인 (필터)
 // ============================================================================
 
-// 메모가 있거나, 가장 최근 수업이 DGA_FLAG_STATUS 인 줄만 보이게 한다.
+// 메모가 있거나, 고른 수업이 DGA_FLAG_STATUS 인 줄만 보이게 한다.
+// 고른 수업 = A2 에 적은 강의 ('35강' · '35' · '12/20'). 비어 있으면 가장 최근 수업 (dgaPick_).
+// 필터는 A2 를 고쳐도 저절로 안 바뀐다 — 고친 뒤 메뉴를 다시 누른다.
 // ⚠️ 시트 기본 필터라 이 탭을 보는 모두에게 걸리고, 먼저 걸려 있던 필터는 없어진다.
 // ⚠️ 필터가 걸린 채로 '🛠️ 출석부 관리 → 시트 자동 정리'(행 정렬)를 돌리지 않는다. 먼저 필터 해제.
 function dgaAbsenceFilter() {
   var ss = SpreadsheetApp.getActive();
   var src = dgaRead_(ss), sheet = src.sheet, layout = src.layout;
-  var pick = dgaLatest_(layout);
-  if (!pick) throw new Error('지난 수업 날짜를 찾지 못했습니다.');
+  var pick = dgaPick_(src, ss.getSpreadsheetTimeZone());  // 못 찾으면 여기서 멈춘다 — 걸려 있던 필터는 그대로
 
   var old = sheet.getFilter();
   if (old) old.remove();
@@ -452,7 +455,7 @@ function dgaAbsenceFilter() {
   for (var r = layout.head + 1; r < src.values.length; r++) {
     if (String(src.values[r][layout.note]).trim() || DGA_FLAG_STATUS.indexOf(String(src.values[r][pick.col]).trim()) !== -1) n++;
   }
-  var msg = pick.name + ' (' + pick.date + ') 기준 ' + n + '줄만 보입니다. 이 탭을 보는 모두에게 걸립니다. 다 보면 필터 해제를 누르세요.';
+  var msg = pick.name + ' (' + pick.date + ' · ' + pick.from + ') 기준 ' + n + '줄만 보입니다. 이 탭을 보는 모두에게 걸립니다. 다 보면 필터 해제를 누르세요.';
   ss.toast(msg, '결석자 · 특이사항', 10);
   return msg;
 }
@@ -479,6 +482,8 @@ function dgaCheck() {
     L.push("출석부 탭: '" + DGA_ROSTER_TAB + "' · 머리글 " + (src.layout.head + 1) + '행 · 메모 ' + dgaCol_(src.layout.note + 1) + '열');
     L.push('수업 날짜: ' + d.length + '개 (' + d[0].date + ' ~ ' + d[d.length - 1].date + ')');
     L.push('지금 보관하면: ' + (pick ? "'출석부(" + pick.name + ")' (" + pick.date + ')' : '지난 수업 없음'));
+    var chk = dgaPick_(src, ss.getSpreadsheetTimeZone());
+    L.push('결석자 확인 기준: ' + chk.name + ' (' + chk.date + ' · ' + chk.from + ')');
   } catch (e) { L.push('❌ ' + e.message); }
 
   var id = PropertiesService.getScriptProperties().getProperty(DGA_PROP_TARGET);
@@ -585,6 +590,46 @@ function dgaLatest_(layout) {
   if (!best) return null;
   var same = layout.dates.filter(function (d) { return d.label === best.label; }).length;
   return { col: best.col, date: best.date, name: !best.label ? best.md : same > 1 ? best.label + ' ' + best.md : best.label };
+}
+
+// 결석자 확인에 쓸 수업. A2(강의명 줄의 .note 칸)에 적은 것을 찾고, 비어 있으면 가장 최근 수업.
+//   강의명 그대로('35강') → 숫자만('35') → 날짜('12/20' — 시트가 날짜로 바꿔 놓은 것도) → 강의명 일부 차례로 본다.
+//   '자유교제' 처럼 여러 번 있는 이름은 지난 것 중 가장 최근 것. 못 찾거나 헷갈리면 짐작하지 않고 알린다.
+function dgaPick_(src, tz) {
+  var layout = src.layout, dates = layout.dates;
+  var cell = dgaCol_(layout.note + 1) + layout.head;      // 'A2'
+  var raw = layout.head ? src.values[layout.head - 1][layout.note] : '';
+  var squeeze = function (v) { return String(v).replace(/\s+/g, ''); };
+  var want = raw instanceof Date ? '' : squeeze(raw);
+  if (!want && !(raw instanceof Date)) {
+    var last = dgaLatest_(layout);
+    if (!last) throw new Error('지난 수업 날짜를 찾지 못했습니다.');
+    return { col: last.col, date: last.date, name: last.name, from: cell + ' 가 비어 최근 수업' };
+  }
+
+  var hit = want ? dates.filter(function (d) { return squeeze(d.label) === want || squeeze(d.label) === want + '강'; }) : [];
+  if (!hit.length) {
+    var p = dgaParseDate_(raw, tz);
+    if (p) {
+      hit = dates.filter(function (d) { return d.md === p.md; });
+      var sameYear = hit.filter(function (d) { return d.y === p.y; });
+      if (sameYear.length) hit = sameYear;
+      want = p.md;
+    }
+  }
+  if (!hit.length && want) {
+    hit = dates.filter(function (d) { return squeeze(d.label).indexOf(want) !== -1; });
+    var names = hit.map(function (d) { return d.label; }).filter(function (n, i, all) { return all.indexOf(n) === i; });
+    if (names.length > 1) {
+      throw new Error(cell + " 의 '" + want + "' 에 맞는 강의가 여럿입니다 (" + names.slice(0, 5).join(', ') + (names.length > 5 ? ' …' : '') + "). '35강' 처럼 정확히 적으세요.");
+    }
+  }
+  if (!hit.length) throw new Error(cell + " 의 '" + want + "' 에 맞는 강의를 찾지 못했습니다. '35강' 이나 '12/20' 처럼 적거나, 비우면 최근 수업으로 봅니다.");
+
+  var today = dgaToday_();
+  var past = hit.filter(function (d) { return d.date <= today; });
+  var best = past.length ? past.reduce(function (a, b) { return b.date > a.date ? b : a; }) : hit[0];
+  return { col: best.col, date: best.date, name: best.label || best.md, from: cell + ' 에 적은 강의' };
 }
 
 function dgaToday_() { return Utilities.formatDate(new Date(), DGA_TZ, 'yyyy-MM-dd'); }

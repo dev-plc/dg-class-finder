@@ -2,6 +2,14 @@
 // (dev 계정의 독립 프로젝트 — scripts/gas/doGet.js · 웹앱 v32~ — 와 다른 프로젝트다)
 // 저장소의 사본이므로, 고치면 시트 쪽 GAS 에도 그대로 붙여넣을 것.
 // 자세한 것은 scripts/gas/sheet-bound/README.md
+//
+// 고친 기록
+//   2026-12-27 — 출석부(DB) 시트에 붙은 프로젝트. 강의명을 J열(ID) 오른쪽에서만 찾는다 (A2 와 헷갈리지 않게)
+
+// 출석부(DB) 2행에서 강의명을 찾기 시작하는 열 (0부터 — 10 = K열, ID 가 든 J열 바로 다음).
+// A2 에는 결석자 확인에 쓸 강의('35강')를 적는다 (dgArchive.gs). A열부터 훑으면 그 칸을 35강
+// 출석 열로 착각해, 과제를 내도 X 가 '과제' 로 안 바뀐다 — 오류도 안 난다.
+var LECTURE_FROM_COL = 10;
 
 /**
  * 문자열 정형화 함수 (공백 제거 및 소문자 변환)
@@ -77,7 +85,7 @@ function processAttendance(sheet, row) {
   }
 
   // 열 찾기: 출석부(DB) 2행(인덱스 1)에서 '강의명' 검색
-  for (var j = 0; j < dbData[1].length; j++) {
+  for (var j = LECTURE_FROM_COL; j < dbData[1].length; j++) {
     // 출석부에 적힌 강의명도 양옆 공백을 제거하고 매칭 (띄어쓰기 오류 방지)
     var dbLecture = String(dbData[1][j]).trim();
     
@@ -130,7 +138,7 @@ function syncAllAttendance() {
   }
 
   var lectureToColMap = {};
-  for (var j = 0; j < dbData[1].length; j++) { // 2행에 강의명 (인덱스 1)
+  for (var j = LECTURE_FROM_COL; j < dbData[1].length; j++) { // 2행에 강의명 (인덱스 1)
     var lec = String(dbData[1][j]).trim();
     if (lec) lectureToColMap[lec] = j + 1; // 실제 시트 열 번호
   }
