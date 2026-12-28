@@ -1,4 +1,4 @@
-// DGfinder — Google Apps Script 전체 코드 (v38)
+// DGfinder — Google Apps Script 전체 코드 (v39)
 //
 // ===========================================================================
 // ⚠️ 붙여넣는 곳: **dev 계정의 독립 Apps Script 프로젝트**
@@ -36,6 +36,15 @@
 // 두 곳에서 쓰면 어느 쪽이 최신인지 판단할 근거가 사라진다. 그래서 쓰기는
 // 언제나 시트로 모으고, DB 는 비추기만 한다. 어긋나도 다음 밀어넣기가 맞춘다.
 // ---------------------------------------------------------------------------
+//
+// v39 — dev 계정 독립 프로젝트
+//   - **기수 마무리 백업이 보기용 시트의 주차 탭도 담는다.** 지난 주차의 결석 사유는 보기용에만 있다
+//     (작업 시트의 9~35강 탭은 2026-12-28 에 옮기고 지웠다. 1~8강은 처음부터 보기용에만 있다).
+//       · 이름에 'N강' 이 든 탭 전부 — '결석자(9강)' · '1강 출석부_260329'. 같은 이름이 작업 시트에 있으면 작업 시트 것
+//       · 어느 파일인지는 시트 메뉴 '보기용 시트 지정' 이 남긴 것을 읽는다(dgArchive.gs v12). 여기에 따로 적을 것은 없다
+//       · 지정이 없거나, 지난 기수에 지정한 것이거나, 못 열면 **백업을 시작하지 않고** 까닭을 알린다
+//   - ⚠️ **보기용 시트의 공유에 이 프로젝트의 계정(dev)이 있어야 한다** ('뷰어' 면 된다).
+//   - ⚠️ dgArchive.gs v12 를 붙여넣고 '보기용 시트 지정' 을 한 번 한 뒤에 쓴다. 앱 v156 은 이보다 옛 버전이면 백업을 안 한다.
 //
 // v38 — dev 계정 독립 프로젝트
 //   - **온라인 성도의 현장참석** — action:'onsite'. 온라인 조의 사람이 현장 모임에 온 것을 '현장참석' 탭에 적고,
@@ -226,7 +235,7 @@
 //    둘이면 하나가 조용히 진다. 메뉴가 필요하면 기존 onOpen 안에서
 //    DG_addMenu(ui) 를 부르게 한다.
 
-var DG_VERSION = 38;
+var DG_VERSION = 39;
 
 var DG_SHEET_ID = "1esF3oBjGq1PPMHae__LZNRgEvlwxVmNW4Ciz-qjM0zE";
 var DG_TAB_ROSTER = "출석부(DB)";
@@ -1718,7 +1727,7 @@ function DG_readOnsite_(ss, tz, places) {
 }
 
 // ===========================================================================
-// 기수 마무리 백업 (v36) — 시트의 탭을 줄 그대로 DB 에 담는다
+// 기수 마무리 백업 (v36 · 보기용은 v39) — 시트의 탭을 줄 그대로 DB 에 담는다
 //
 // 새 기수에도 같은 시트를 쓰므로 이번 기수의 내용을 비워야 한다. 비우기 전에 여기로 담는다.
 // 담은 뒤 **다시 읽어 견준다** — 200 이 왔다는 것만으로 다 들어갔다고 여기지 않는다.
@@ -1729,7 +1738,9 @@ function DG_readOnsite_(ss, tz, places) {
 var DG_ARCHIVE_TABS = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크', '현장참석'];
 var DG_ARCHIVE_OPTIONAL = ['현장참석'];           // 없어도 되는 탭 (한 번도 안 썼으면 아직 없다)
 var DG_ARCHIVE_WEEK_TAB = /^(?:출석부|결석자)\((\d+(?:-\d+)?강)\)$/;
+var DG_ARCHIVE_VIEW_TAB = /\d\s*강/;               // 보기용에서 담을 탭. 손으로 복사한 '1강 출석부_260329' 도 든다
 var DG_ARCHIVE_STAMP_KEY = 'dg_archive_stamp';   // 문서 메타데이터 열쇠. dgArchive.gs 의 DGA_STAMP_KEY 와 같다
+var DG_ARCHIVE_VIEW_KEY = 'dg_archive_view';     // 〃 { id, cohort } 보기용 시트. dgArchive.gs 의 DGA_VIEW_KEY 와 같다
 var DG_ARCHIVE_CHUNK = 500;                      // 한 번에 보내는 줄 수
 
 function DG_archive_(body) {
@@ -1744,14 +1755,18 @@ function DG_archive_(body) {
   if (!cohort) return fail("출석부(DB) A1 에 'DG-2026' 같은 기수 표식이 없어 백업하지 않았습니다.", 'no-cohort');
 
   var ss = SpreadsheetApp.openById(DG_SHEET_ID);
-  var all = ss.getSheets().map(function (sh) { return sh.getName(); });
+  var names = function (book) { return book.getSheets().map(function (sh) { return sh.getName(); }); };
+  var all = names(ss);
   var tabs = all.filter(function (n) { return DG_ARCHIVE_TABS.indexOf(n) !== -1 || DG_ARCHIVE_WEEK_TAB.test(n); });
+  // 보기용의 주차 탭. 같은 이름이면 작업 시트 것을 담는다 (그쪽이 원본이고, 보기용은 그 사본이다).
+  var inView = function (n) { return DG_ARCHIVE_VIEW_TAB.test(n) && tabs.indexOf(n) === -1; };
 
   if (body.step === 'start') {
     var absent = DG_ARCHIVE_TABS.filter(function (n) { return all.indexOf(n) === -1 && DG_ARCHIVE_OPTIONAL.indexOf(n) === -1; });
     if (absent.length) return fail("시트에 '" + absent.join("' · '") + "' 탭이 없습니다. 탭 이름을 확인하세요.");
+    var others = names(DG_archiveView_(ss, cohort));       // 못 열면 던진다 — 백업 번호도 만들지 않는다
     var made = DG_dbCall_('post', 'dg_archive_runs', { cohort_id: cohort }, 'return=representation');
-    return { success: true, version: DG_VERSION, run: made[0].id, cohort: cohort, tabs: tabs,
+    return { success: true, version: DG_VERSION, run: made[0].id, cohort: cohort, tabs: tabs.concat(others.filter(inView)),
              skipped: all.filter(function (n) { return tabs.indexOf(n) === -1; }) };
   }
 
@@ -1765,28 +1780,45 @@ function DG_archive_(body) {
 
   if (body.step === 'tab') {
     var name = String(body.tab || '');
-    if (tabs.indexOf(name) === -1) return fail("백업할 탭이 아닙니다: '" + name + "'");
-    var res = DG_archiveTab_(run, ss.getSheetByName(name), ss.getSpreadsheetTimeZone());
+    var past = inView(name), book = past ? DG_archiveView_(ss, cohort) : ss;
+    var sheet = past || tabs.indexOf(name) !== -1 ? book.getSheetByName(name) : null;
+    if (!sheet) return fail("백업할 탭이 아닙니다: '" + name + "'");
+    var res = DG_archiveTab_(run, sheet, book.getSpreadsheetTimeZone());
+    if (past) res.view = true;
     kept[name] = res;
     DG_dbCall_('patch', 'dg_archive_runs?id=eq.' + run, { tabs: kept }, 'return=minimal');
     return { success: true, version: DG_VERSION, tab: name, rows: res.rows, notes: res.notes };
   }
 
   if (body.step === 'finish') {
-    var left = tabs.filter(function (n) { return !kept[n]; });
+    var weeks = names(DG_archiveView_(ss, cohort)).filter(inView);
+    var left = tabs.concat(weeks).filter(function (n) { return !kept[n]; });
     if (left.length) return fail('아직 담지 않은 탭이 있습니다: ' + left.join(', '));
     var at = new Date().toISOString();
     DG_dbCall_('patch', 'dg_archive_runs?id=eq.' + run, { finished_at: at }, 'return=minimal');
     var digests = {}, rows = 0;
     for (var t in kept) {
       if (!kept.hasOwnProperty(t)) continue;
-      digests[t] = kept[t].digest;
       rows += kept[t].rows;
+      if (!kept[t].view) digests[t] = kept[t].digest;   // 비우기가 볼 것은 작업 시트의 탭뿐이다
     }
     DG_archiveStamp_(ss, JSON.stringify({ run: run, cohort: cohort, at: at, tabs: digests }));
-    return { success: true, version: DG_VERSION, cohort: cohort, finishedAt: at, tabs: tabs.length, rows: rows };
+    return { success: true, version: DG_VERSION, cohort: cohort, finishedAt: at,
+             tabs: tabs.length + weeks.length, view: weeks.length, rows: rows };
   }
   return fail('모르는 단계입니다: ' + body.step);
+}
+
+// 보기용 스프레드시트를 연다. 어느 것인지는 시트 메뉴 '보기용 시트 지정' 이 문서 메타데이터에 남긴다.
+// 조용히 건너뛰지 않는다 — 지난 주차의 결석 사유가 빠진 백업을 '마쳤다' 고 하면 안 된다.
+function DG_archiveView_(ss, cohort) {
+  var meta = ss.getDeveloperMetadata().filter(function (m) { return m.getKey() === DG_ARCHIVE_VIEW_KEY; })[0];
+  var view = meta ? JSON.parse(meta.getValue()) : {};
+  var again = "출석부(DB) 시트의 메뉴 '출석부 보관 → 보기용 시트 지정' 을 한 번 더 하세요.";
+  if (!view.id) throw new Error('지난 주차 탭이 있는 보기용 시트가 어느 것인지 모릅니다. ' + again);
+  if (view.cohort !== cohort) throw new Error('보기용 시트가 ' + (view.cohort || '다른 기수') + ' 때 지정한 것입니다. ' + again);
+  try { return SpreadsheetApp.openById(view.id); }
+  catch (e) { throw new Error("보기용 시트를 열지 못했습니다. 보기용의 공유에 dev 계정이 '뷰어' 로 있는지 확인하세요. (" + e.message + ')'); }
 }
 
 // 탭 하나를 담고 다시 읽어 견준다. 다르면 던진다 (끝 표시가 안 찍힌다).

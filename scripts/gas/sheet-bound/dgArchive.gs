@@ -4,6 +4,8 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v12 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-29 · '보기용 시트 지정' 이 DB 백업(doGet.js v39)에도 어느
+//     파일인지 알려 준다. ⚠️ 이미 지정했어도 붙여넣은 뒤 **한 번 더 지정한다** — 같은 주소로, '지금 내보낼까요?' 는 아니요)
 //   dgArchive v11 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · v9 와 v10 을 합친 것. 새로 더한 것은 없다)
 //   dgArchive v10 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · 지난 주차 탭 옮기기: 깨진 담당교역자를 지금 명단으로
 //     채움 · 강의 순서대로 · 백업 탭은 숨긴 채로. v6 위에서 만들었다)
@@ -42,7 +44,7 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 11;
+var DGA_VERSION = 12;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -80,6 +82,7 @@ var DGA_PROP_DATES  = 'DG_ARCHIVE_DATES';     // 그 보기용 시트를 지정�
 var DGA_PROP_KEEP   = 'DG_KEEP_TARGET';       // 보관용 스프레드시트 ID
 var DGA_PROP_CLEAR  = 'DG_CLEAR_STATE';       // 비우기가 어디까지 됐나 { cohort, row, col, lastDate, left, rows }
 var DGA_STAMP_KEY   = 'dg_archive_stamp';     // DB 백업 표시 (문서 메타데이터). doGet.js 의 DG_ARCHIVE_STAMP_KEY
+var DGA_VIEW_KEY    = 'dg_archive_view';      // 보기용 시트 { id, cohort } (문서 메타데이터). DB 백업이 읽는다. doGet.js 의 DG_ARCHIVE_VIEW_KEY
 var DGA_WEEKLY_FN   = 'dgaArchiveWeekly';
 
 // ============================================================================
@@ -132,6 +135,7 @@ function dgaSetTarget() {
   catch (e) { ui.alert('그 스프레드시트를 열 수 없습니다. 이 계정에 편집 권한이 있는지 확인하세요.\n\n' + e.message); return '실패'; }
 
   props.setProperty(DGA_PROP_TARGET, id);
+  dgaTellBackup_(ss, id);
   props.setProperty(DGA_PROP_DATES, JSON.stringify(dgaKeys_(layout)));
   dgaRemoveTrigger_();
   ScriptApp.newTrigger(DGA_WEEKLY_FN).timeBased()
@@ -140,6 +144,15 @@ function dgaSetTarget() {
   var msg = '보기용 시트: ' + target.getName() + '\n매주 ' + dgaWhen_() + '에 그 주 사본을 자동으로 내보냅니다 (사본이 없으면 건너뜁니다).' + dgaZoneWarn_(ss, target);
   if (ui.alert('보기용 시트 지정', msg + '\n\n지금 한 번 내보낼까요?', ui.ButtonSet.YES_NO) === ui.Button.YES) dgaArchiveNow();
   return msg;
+}
+
+// DB 백업(다른 프로젝트)이 보기용의 지난 주차 탭도 담게, 어느 파일인지를 이 시트의 문서 메타데이터에 남긴다.
+// 스크립트 속성은 프로젝트마다 따로라 저쪽에서 안 보인다. 기수도 적어, 새 기수에 다시 지정하기를 잊으면 백업이 멈춘다.
+function dgaTellBackup_(ss, id) {
+  var value = JSON.stringify({ id: id, cohort: (dgaMark_(ss) || {}).cohort || '' });
+  var old = ss.getDeveloperMetadata().filter(function (m) { return m.getKey() === DGA_VIEW_KEY; })[0];
+  if (old) old.setValue(value);
+  else ss.addDeveloperMetadata(DGA_VIEW_KEY, value, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT);
 }
 
 // 보고 있는 주차 사본을, 다른 탭을 보고 있으면 이번 주 사본을 내보낸다.
@@ -1035,7 +1048,7 @@ function dgaStartCourse() {
     ss.getSheetByName(DGA_ROSTER_TAB).getRange(state.row, state.col).setValue(look.cohort);
     props.deleteProperty(DGA_PROP_CLEAR);
     var msg = "'" + look.cohort + "' 를 시작했습니다.\n" + DGA_DATE_TABS.concat(DGA_ONSITE_TAB).join(' · ') + ' 탭의 강의명 · 날짜도 바꿨습니다.\n' + lunch + "\n\n관리자 화면에서 '시트에서 지금 가져오기' 를 누르면 앱이 새 기수로 바뀝니다.\n" +
-              "매주 내보내기를 쓰려면 '보기용 시트 지정' 을 새 기수 것으로 다시 하세요.";
+              "'보기용 시트 지정' 을 새 기수 것으로 다시 하세요 (매주 내보내기와 DB 백업이 씁니다).";
     ui.alert(title, msg, ui.ButtonSet.OK);
     return msg;
   });

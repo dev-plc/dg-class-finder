@@ -7,7 +7,7 @@
 // 메모는 사본에만 있다 — 출석부(DB) 가 그 이름으로 나가 메모를 덮으면 안 되고, 출석부(DB) 에는 필터 · 정렬이
 // 걸리면 안 된다 (행 순서가 앱의 조원 차례다). A2 를 과제제출.gs 가 출석 열로 착각하지 않는지도 본다.
 //
-// 새 기수 준비 흐름: DB 백업(doGet.js v36) → 보관용 → 비우기 → 새 기수 시작. 두 프로젝트의 코드를 같은 가짜 시트
+// 새 기수 준비 흐름: DB 백업(doGet.js v39 — 작업 시트 + 보기용의 지난 주차 탭) → 보관용 → 비우기 → 새 기수 시작. 두 프로젝트의 코드를 같은 가짜 시트
 // 위에서 이어 돌린다 — 백업 표시(지문)를 한쪽이 적고 다른 쪽이 읽으므로, 따로 보면 어긋난 것을 못 본다.
 //
 // verify-gas-lunch 처럼 구글 전역만 가짜로 채워 코드를 그대로 돌린다. 실제 시트가 아니다.
@@ -178,7 +178,7 @@ const ctx = {
     openById: (id) => { if (!books[id]) throw new Error('권한 없음'); return books[id]; },
     newFilterCriteria: () => ({ whenFormulaSatisfied: (f) => ({ build: () => f }) }) },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
-  ScriptApp: { getProjectTriggers: () => [] }, Logger: { log: () => {} },
+  ScriptApp: { getProjectTriggers: () => [], WeekDay: { SATURDAY: 'SATURDAY' }, newTrigger: () => { const t = { timeBased: () => t, onWeekDay: () => t, atHour: () => t, inTimezone: () => t, create: () => {} }; return t; } }, Logger: { log: () => {} },
   Date, JSON, Math, String, Number, Error, RegExp, Object, Array,
 };
 vm.createContext(ctx);
@@ -648,7 +648,7 @@ const body = (text, name) => text.slice(text.indexOf(`function ${name}(`)).split
 const list = (text, name) => new RegExp(`var ${name}\\s*= ([^;]+);`).exec(text)?.[1];
 ok('두 스크립트의 지문 계산이 글자까지 같다', body(web, 'DG_typedDigest_').length > 300 && body(web, 'DG_typedDigest_') === body(src, 'dgaTypedDigest_'));
 ok('담는 탭 · 주차 탭 이름 · 표시 열쇠가 같다',
-  [['DG_ARCHIVE_TABS', 'DGA_KEEP_TABS'], ['DG_ARCHIVE_WEEK_TAB', 'DGA_WEEK_TAB'], ['DG_ARCHIVE_STAMP_KEY', 'DGA_STAMP_KEY']]
+  [['DG_ARCHIVE_TABS', 'DGA_KEEP_TABS'], ['DG_ARCHIVE_WEEK_TAB', 'DGA_WEEK_TAB'], ['DG_ARCHIVE_STAMP_KEY', 'DGA_STAMP_KEY'], ['DG_ARCHIVE_VIEW_KEY', 'DGA_VIEW_KEY']]
     .every(([a, b]) => list(web, a) && list(web, a) === list(src, b)), list(src, 'DGA_WEEK_TAB'));
 
 // 가짜 Supabase — 표 두 개. JSON 으로 오가므로 Date 같은 것이 그대로 넘어가지 않는다. 한 번에 1000줄까지만 준다.
@@ -675,7 +675,9 @@ const rest = (url, o) => {
   return send(200, all.slice(+q.get('offset'), +q.get('offset') + Math.min(1000, +q.get('limit'))));
 };
 const cache = {};
-const gas = { SpreadsheetApp: { ...SHEET_ENUMS, openById: () => active, flush: () => {} }, Utilities, UrlFetchApp: { fetch: rest },
+const WORK_ID = /DG_SHEET_ID = "([^"]+)"/.exec(web)[1];
+const gas = { SpreadsheetApp: { ...SHEET_ENUMS, flush: () => {},
+    openById: (id) => { if (id === WORK_ID) return active; if (!books[id] || books[id].closed) throw new Error('권한 없음'); return books[id]; } }, Utilities, UrlFetchApp: { fetch: rest },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ DG_SUPABASE_URL: 'https://db.test', DG_SUPABASE_SERVICE_KEY: 'k' })[k] ?? null }) },
   CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) }, Session: { getScriptTimeZone: () => 'America/New_York' },
@@ -728,11 +730,14 @@ const course = () => {
   for (const b of [keep, view]) { b.sheets.push(new Sheet(b, '시트1', [['']])); books[b.id] = b; }
   runs = []; rowsDb = []; harm = null; answer = 'YES'; typed = null; onAsk = null; onSleep = null; alerts.length = 0; today('2027-01-04');
   for (const k of ['DG_CLEAR_STATE', 'DG_ARCHIVE_DATES']) delete props[k];
-  props.DG_ARCHIVE_TARGET = view.id; props.DG_KEEP_TARGET = keep.id;
+  props.DG_KEEP_TARGET = keep.id; setView(view.id);
   return { book, keep, view, at: (n) => book.getSheetByName(n) };
 };
 const shot = (b) => JSON.stringify(b.sheets.map(s => [s.name, s.values, s.formulas, s.notes]));
 const last = () => alerts.at(-1)?.text || '';
+const stamp = (b) => b.meta?.find(m => m.key === 'dg_archive_stamp');
+const sheetUrl = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit`;
+const setView = (id) => { typed = sheetUrl(id); answer = 'NO'; ctx.dgaSetTarget(); typed = null; answer = 'YES'; alerts.length = 0; };   // 메뉴 '보기용 시트 지정'
 const clear = (word = 'DG-2026') => { typed = word; const r = ctx.dgaClearCourse(); typed = null; return r; };
 
 {
@@ -747,18 +752,18 @@ const clear = (word = 'DG-2026') => { typed = word; const r = ctx.dgaClearCourse
     && line('출석부(DB)', 3).cells[7] === '2026-12-20' && line('DG신청', 2).cells[0] === '2026-03-01 12:00:00', JSON.stringify([line('출석부(DB)', 3).cells[7], line('DG신청', 2).cells[0]]));
   ok('백업: 값이 없는 줄에 달린 노트도 담는다', JSON.stringify(line('출석부(DB)', 7)?.notes) === '[[10,"빈 칸의 노트"]]');
   const again = backup();
-  ok('백업: 다시 하면 새 백업이 하나 더 생기고 표시는 하나다', again.success && runs.length === 2 && c.book.meta.length === 1 && JSON.parse(c.book.meta[0].value).run === runs[1].id);
+  ok('백업: 다시 하면 새 백업이 하나 더 생기고 표시는 하나다', again.success && runs.length === 2 && c.book.meta.filter(m => m.key === 'dg_archive_stamp').length === 1 && JSON.parse(stamp(c.book).value).run === runs[1].id);
 }
 {
   const c = course(), s1 = call({ step: 'start' });
   call({ step: 'tab', run: s1.run, tab: '김밥' });
-  ok('백업: 빠진 탭이 있으면 끝 표시를 안 한다', /아직 담지 않은 탭/.test(call({ step: 'finish', run: s1.run }).message) && !c.book.meta);
+  ok('백업: 빠진 탭이 있으면 끝 표시를 안 한다', /아직 담지 않은 탭/.test(call({ step: 'finish', run: s1.run }).message) && !stamp(c.book));
   ok('백업: 같은 탭을 또 담아도 줄이 겹치지 않는다', call({ step: 'tab', run: s1.run, tab: '김밥' }).success && rowsDb.filter(r => r.tab === '김밥').length === 6, rowsDb.filter(r => r.tab === '김밥').length);
   harm = { lose: true };
   let r = backup();
-  ok('백업: DB 에 덜 들어가면 알아챈다', !r.success && /줄만 들어갔습니다/.test(r.message) && !c.book.meta, r.message);
+  ok('백업: DB 에 덜 들어가면 알아챈다', !r.success && /줄만 들어갔습니다/.test(r.message) && !stamp(c.book), r.message);
   harm = { twist: true }; r = backup();
-  ok('백업: 한 칸이라도 다르게 들어가면 몇 행인지 말하고 멈춘다', !r.success && /\d+행이 DB 에 다르게/.test(r.message) && !/다른 값/.test(r.message) && !c.book.meta, r.message);
+  ok('백업: 한 칸이라도 다르게 들어가면 몇 행인지 말하고 멈춘다', !r.success && /\d+행이 DB 에 다르게/.test(r.message) && !/다른 값/.test(r.message) && !stamp(c.book), r.message);
   harm = { sql: true };
   ok('백업: 표가 없으면 무엇을 실행할지 알린다', /dg_archive\.sql/.test(backup().message));
   harm = null; c.at('DG신청').name = 'DG신청2';
@@ -773,14 +778,45 @@ const clear = (word = 'DG-2026') => { typed = word; const r = ctx.dgaClearCourse
   ok('백업: 1000줄이 넘는 탭도 다 담고 다 견준다', res.success && rowsDb.filter(r => r.tab === '과제제출').length === 2304, JSON.stringify(res));
 }
 {
+  // 지난 주차의 결석 사유는 보기용에만 있다 (v39)
+  const c = course(), put = (name, values, o) => c.view.sheets.push(new Sheet(c.view, name, values, o));
+  put('1강 출석부_260329', [['.note', 'ID', kst('2026-03-29')], ['여행', '가나1111', 'X']]);
+  put('결석자(9강)', [['.note', 'ID', '장소'], ['입원', '다라2222', '3층'], ['', '', '']], { hidden: true, notes: [['', '', ''], ['', '심방함', ''], ['', '', '']], formulas: [['', '', ''], ['', '', '=X'], ['', '', '']] });
+  put('출석부(36강)', [['지난 사본', 'ID']]); put('DG링크', [['옛 링크']]); put('출석부(DB)_8월개편작업', [['옛 명단']]);
+  const before = shot(c.view), res = backup(), rowsOf = (t) => rowsDb.filter(r => r.tab === t);
+  ok('백업: 보기용의 지난 주차 탭도 담는다 — 손으로 복사한 이름 · 숨긴 탭까지', res.success && res.tabs === 11 && res.view === 2 && rowsOf('결석자(9강)').length === 2 && rowsOf('1강 출석부_260329')[1].cells.join() === '여행,가나1111,X', JSON.stringify(res));
+  ok('백업: 보기용 탭도 값 · 셀 노트 · 날짜 그대로', rowsOf('결석자(9강)')[1].cells.join() === '입원,다라2222,3층' && JSON.stringify(rowsOf('결석자(9강)')[1].notes) === '[[2,"심방함"]]' && rowsOf('1강 출석부_260329')[0].cells[2] === '2026-03-29');
+  ok('백업: 같은 이름이면 작업 시트 것을 담고, 주차 탭이 아닌 것은 안 담는다', rowsOf('출석부(36강)').length === 3 && !rowsDb.some(r => /지난 사본|옛 링크|옛 명단/.test(r.cells.join())) && rowsOf('DG링크')[1].cells[1] === 'https://t.me/+old');
+  ok('백업: 보기용은 하나도 안 바뀐다', shot(c.view) === before && !c.view.meta);
+  ok('백업: 비우기가 볼 지문에는 작업 시트의 탭만 있다', Object.keys(JSON.parse(stamp(c.book).value).tabs).length === 9 && runs[0].tabs['결석자(9강)'].view === true);
+  ctx.dgaKeepAll(); clear();
+  ok('백업: 보기용까지 담은 뒤에도 비우기가 열린다', c.at('출석부(DB)').values[0][0] === '' && /1\. 출석부\(DB\) 의 강의명/.test(last()), last());
+}
+{
+  // 보기용을 못 읽으면 결석 사유가 빠진 백업이 된다. 시작도 하지 않아야 한다
+  const c = course(), why = () => { const r = call({ step: 'start' }); return !r.success && !runs.length ? r.message : '시작했다'; };
+  c.view.closed = true;
+  ok('백업: 보기용을 못 열면 시작하지 않고 공유를 보라고 한다', /dev 계정이 '뷰어'/.test(why()), why());
+  c.view.closed = false; const meta = c.book.meta; c.book.meta = [];
+  ok('백업: 보기용을 지정하지 않았으면 그 메뉴를 알린다', /어느 것인지 모릅니다.*보기용 시트 지정/.test(why()), why());
+  c.book.meta = meta; c.at('출석부(DB)').values[0][0] = 'DG-2027';
+  ok('백업: 지난 기수 때 지정한 보기용이면 멈춘다', /DG-2026 때 지정한 것/.test(why()), why());
+  setView(c.view.id);
+  ok('보기용 지정: 다시 하면 그 기수 것으로 바뀌고 표시는 하나다', call({ step: 'start' }).success && c.book.meta.length === 1 && props.DG_ARCHIVE_TARGET === c.view.id);
+  runs.length = 0; const s1 = call({ step: 'start' });
+  for (const t of s1.tabs) call({ step: 'tab', run: s1.run, tab: t });
+  c.view.sheets.push(new Sheet(c.view, '출석부(35강)', [['ID']]));
+  ok('백업: 하는 동안 보기용에 주차 탭이 늘었으면 끝 표시를 안 한다', /담지 않은 탭.*출석부\(35강\)/.test(call({ step: 'finish', run: s1.run }).message) && !stamp(c.book));
+  ok('백업: 목록에 없는 탭은 거절한다', [['시트2'], ['시트1'], ['출석부(99강)']].every(([t]) => /백업할 탭이 아닙니다/.test(call({ step: 'tab', run: s1.run, tab: t }).message)));
+}
+{
   const c = course(), set = (v) => { typed = v; alerts.length = 0; ctx.dgaSetKeep(); typed = null; return last(); };
   delete props.DG_KEEP_TARGET;
-  const url = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit`;
   c.book.id = 'R'.repeat(25); books[c.book.id] = c.book;
-  ok('보관용 지정: 이 시트 자신 · 보기용 · 못 여는 주소는 거절', /지금 이 출석부/.test(set(url(c.book.id))) && /보기용 시트의 주소/.test(set(url(c.view.id))) && /열 수 없습니다/.test(set(url('X'.repeat(25)))) && !props.DG_KEEP_TARGET);
+  ok('보관용 지정: 이 시트 자신 · 보기용 · 못 여는 주소는 거절', /지금 이 출석부/.test(set(sheetUrl(c.book.id))) && /보기용 시트의 주소/.test(set(sheetUrl(c.view.id))) && /열 수 없습니다/.test(set(sheetUrl('X'.repeat(25)))) && !props.DG_KEEP_TARGET);
   ctx.dgaKeepAll();
   ok('보관용 지정 전이면 먼저 하라고 한다', /'보관용 시트 지정' 을 먼저/.test(last()));
-  ok('보관용 지정: 다른 시트면 기억한다', /보관용 시트: 보관용/.test(set(url(c.keep.id))) && props.DG_KEEP_TARGET === c.keep.id);
+  ok('보관용 지정: 다른 시트면 기억한다', /보관용 시트: 보관용/.test(set(sheetUrl(c.keep.id))) && props.DG_KEEP_TARGET === c.keep.id);
 
   const before = shot(c.book), first = ctx.dgaKeepAll_(c.book, c.keep, Date.now() - 600000);
   ok('보관용: 시간이 다 되면 멈추고 한 번 더 누르라고 한다', first.made.length === 1 && first.rest === 8 && /한 번 더/.test(first.message));
@@ -876,6 +912,8 @@ const all = (o) => Object.values(o).every(Boolean);
   const lunch = c.at('김밥'), out = c.at('하차');
   ok('시작: 김밥 · 하차 탭의 강의명 · 날짜가 출석부(DB) 와 같아진다 (늘어난 열까지)', [[lunch, 4, 5], [out, 1, 3]].every(([s, r, k]) => NEW.every((d, i) => s.values[r][k + i] === (i + 1) + '강' && +s.values[r + 1][k + i] === +kst(d))));
   ok('시작: 김밥의 모든 날짜 열이 새 수식이고 자기 열을 본다', [5, 6, 7, 8].every(k => [6, 7, 8].every(r => lunch.formulas[r][k] === shiftRefs(BYDATE, 0, k - 7))) && lunch.formulas[0][5] === '=SUM(F7:F9)', JSON.stringify(lunch.formulas.slice(6).map(r => r.slice(5))));
+  ok('시작: 보기용을 새 기수 것으로 다시 지정하기 전에는 백업이 멈춘다', /DG-2026 때 지정한 것/.test(backup().message));
+  setView(c.view.id);
   ok('시작: 새 기수로 다시 백업할 수 있다', backup().cohort === 'DG-2027');
   start();
   ok('시작: 두 번 누르면 막는다', /이미 표식이 있습니다/.test(last()));

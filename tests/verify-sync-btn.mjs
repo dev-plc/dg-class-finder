@@ -287,7 +287,7 @@ await page.screenshot({ path: 'tests/.shots/dg-sync-btn.png' });
 {
   const ctx = await browser.newContext();
   const p = await ctx.newPage();
-  const asked = [], TABS = ['출석부(DB)', '과제제출', '출석부(36강)'];
+  const asked = [], TABS = ['출석부(DB)', '과제제출', '결석자(9강)'];
   let runsReply = { status: 200, body: [] }, onTab = () => null, startReply = null, runsAsked = 0;
   await p.route('**/rest/v1/**', route => {
     const url = new URL(route.request().url()), table = url.pathname.split('/').pop();
@@ -298,13 +298,13 @@ await page.screenshot({ path: 'tests/.shots/dg-sync-btn.png' });
   });
   await p.route('**/script.google.com/**', route => {
     const req = route.request();
-    const reply = (o) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, version: 36, ...o }) });
+    const reply = (o) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, version: 39, ...o }) });
     if (req.method() !== 'POST') return reply({});
     const b = JSON.parse(req.postData());
     asked.push([b.action, b.step, b.tab].filter(Boolean).join(' '));
     if (b.token !== ADMIN_TOKEN) return reply({ success: false, code: 'admin-required' });
     if (b.step === 'start') return reply(startReply || { run: 'r1', cohort: COHORT, tabs: TABS, skipped: ['시트2'] });
-    if (b.step === 'finish') return reply({ cohort: COHORT, finishedAt: '2027-01-04T03:00:00Z', tabs: 3, rows: 33 });
+    if (b.step === 'finish') return reply({ cohort: COHORT, finishedAt: '2027-01-04T03:00:00Z', tabs: 3, view: 1, rows: 33 });
     const special = onTab(b.tab);
     if (special === 'abort') return route.abort();
     return reply(special || { tab: b.tab, rows: 11, notes: 0 });
@@ -327,10 +327,10 @@ await page.screenshot({ path: 'tests/.shots/dg-sync-btn.png' });
   await press();
   const good = await info();
   ok('백업: 시작 → 탭마다 → 끝 차례로 부르고, 끊긴 탭은 한 번 더 부른다',
-     asked.join(' / ') === ['archive start', 'archive tab 출석부(DB)', 'archive tab 과제제출', 'archive tab 과제제출', 'archive tab 출석부(36강)', 'archive finish'].join(' / '), asked.join(' / '));
+     asked.join(' / ') === ['archive start', 'archive tab 출석부(DB)', 'archive tab 과제제출', 'archive tab 과제제출', 'archive tab 결석자(9강)', 'archive finish'].join(' / '), asked.join(' / '));
   ok('백업: 끝나면 언제 · 몇 탭 · 몇 줄인지와 뺀 탭을 알린다',
-     good.cls.includes('ok') && /DG-2026 백업을 마쳤습니다/.test(good.text) && /1\. 4\./.test(good.text) && /33줄/.test(good.text) && /담지 않은 탭 1개/.test(good.text), good.text);
-  ok('백업: 탭마다 줄 수를 보여 준다', (await chips()).join() === '출석부(DB) 11줄,과제제출 11줄,출석부(36강) 11줄', (await chips()).join());
+     good.cls.includes('ok') && /DG-2026 백업을 마쳤습니다/.test(good.text) && /1\. 4\./.test(good.text) && /탭 3개\(보기용 1개 포함\) · 33줄/.test(good.text) && /담지 않은 탭 1개/.test(good.text), good.text);
+  ok('백업: 탭마다 줄 수를 보여 준다', (await chips()).join() === '출석부(DB) 11줄,과제제출 11줄,결석자(9강) 11줄', (await chips()).join());
   await p.setViewportSize({ width: 375, height: 760 });
   ok('백업: 폰에서도 가로로 안 넘친다', await p.evaluate(() => document.getElementById('courseEnd').scrollWidth <= document.getElementById('courseEnd').clientWidth));
   await p.locator('#courseEnd').screenshot({ path: 'tests/.shots/dg-backup.png' });
@@ -339,12 +339,15 @@ await page.screenshot({ path: 'tests/.shots/dg-sync-btn.png' });
   await press();
   const bad = await info();
   ok('백업: 한 탭이라도 안 맞으면 끝내지 않고 까닭을 말한다',
-     bad.cls.includes('fail') && /끝나지 않았습니다.*9줄만/.test(bad.text) && !asked.some(a => /finish|36강/.test(a)), `${bad.text} | ${asked.join(' / ')}`);
+     bad.cls.includes('fail') && /끝나지 않았습니다.*9줄만/.test(bad.text) && !asked.some(a => /finish|9강/.test(a)), `${bad.text} | ${asked.join(' / ')}`);
   onTab = () => null;
 
   startReply = { success: false, version: 35, message: '저장할 출결이 없습니다.' };
   await press();
-  ok('백업: 옛 스크립트면 무엇을 재배포할지 알린다', /v36 을 재배포/.test((await info()).text), (await info()).text);
+  ok('백업: 옛 스크립트면 무엇을 재배포할지 알린다', /v39 를 재배포/.test((await info()).text), (await info()).text);
+  startReply = { version: 38, run: 'r1', cohort: COHORT, tabs: TABS, skipped: [] };
+  await press();
+  ok('백업: 보기용을 모르는 스크립트(v38)가 된다고 해도 담지 않는다', /v39 를 재배포/.test((await info()).text) && asked.join() === 'archive start', asked.join(' / '));
   startReply = { success: false, code: 'admin-required' };
   await press();
   ok('백업: 로그인이 만료됐으면 다시 로그인하라고 한다', /다시 로그인/.test((await info()).text));

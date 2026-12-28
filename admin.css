@@ -151,7 +151,7 @@ body.dark-mode .logout-btn:hover {
 .course-end summary { font-size: 13px; font-weight: 700; color: var(--text-dark); cursor: pointer; }
 .course-end p { margin: 10px 0; font-size: 13px; line-height: 1.6; color: var(--text-light); }
 .course-end-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.backup-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.backup-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; max-height: 264px; overflow-y: auto; }   /* 보기용까지 담으면 50개가 넘는다 */
 .backup-tabs:empty { display: none; }
 .backup-tabs li {
     padding: 4px 10px;

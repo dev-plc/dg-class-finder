@@ -12,8 +12,8 @@
     <!-- 파비콘을 파일로 두지 않고 인라인으로. 없으면 브라우저가 /favicon.ico 를
          찾다가 404 를 콘솔에 남긴다. -->
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e293b'/%3E%3Ctext x='16' y='22' font-size='16' font-weight='700' text-anchor='middle' fill='%23e2e8f0' font-family='sans-serif'%3EDG%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="style.css?v=155">
-    <link rel="stylesheet" href="admin.css?v=155">
+    <link rel="stylesheet" href="style.css?v=156">
+    <link rel="stylesheet" href="admin.css?v=156">
 </head>
 <body class="dark-mode">
     <div class="admin-container">
@@ -66,10 +66,10 @@
             <span id="syncLast" class="sync-last"></span>
         </div>
 
-        <!-- 기수 마무리 — 시트를 비우기 전에 탭을 줄 그대로 DB 에 담는다 (GAS v36). 한 기수에 한두 번이라 접어 둔다 -->
+        <!-- 기수 마무리 — 시트를 비우기 전에 탭을 줄 그대로 DB 에 담는다 (GAS v39). 한 기수에 한두 번이라 접어 둔다 -->
         <details id="courseEnd" class="course-end">
             <summary>기수 마무리 · DB 백업</summary>
-            <p>시트를 비우기 전에 누릅니다. 출석부(DB) · DG신청 · 과제제출 · 하차 등의 탭을 줄 그대로 DB 에 담고, 다시 읽어 맞는지 견줍니다. 시트의 내용은 바뀌지 않습니다.</p>
+            <p>시트를 비우기 전에 누릅니다. 출석부(DB) · DG신청 · 과제제출 · 하차 등의 탭과 보기용 시트의 지난 주차 탭을 줄 그대로 DB 에 담고, 다시 읽어 맞는지 견줍니다. 탭이 많아 십 분 넘게 걸릴 수 있습니다. 시트의 내용은 바뀌지 않습니다.</p>
             <div class="course-end-row">
                 <button type="button" id="backupBtn" class="sync-btn">DB 에 백업</button>
                 <span id="backupInfo" class="sync-info" role="status"></span>
@@ -409,7 +409,7 @@
         </div>
     </div>
 
-    <script type="module" src="admin.js?v=155"></script>
+    <script type="module" src="admin.js?v=156"></script>
 </body>
 </html>
 

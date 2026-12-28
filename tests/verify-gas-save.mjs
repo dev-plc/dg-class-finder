@@ -129,7 +129,7 @@ const post = (body) => {
 };
 const cell = (id) => values.find(r => r[0] === id)[5];
 
-ok('GAS 버전 38', gas.DG_VERSION === 38, String(gas.DG_VERSION));
+ok('GAS 버전 39', gas.DG_VERSION === 39, String(gas.DG_VERSION));
 
 // --- 1. 시트 O · 화면은 빈칸으로 봤다 · 보낸 값 X → 덮지 않는다 -------------------
 resetSheet();
