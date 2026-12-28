@@ -475,7 +475,7 @@ async () => {
   const c = await pollCase();
   await c.freeze();
   await c.setHidden(true);
-  await c.tick(12 * 60000);
+  await c.tick(22 * 60000);
   ok('다른 창을 보는 동안에는 실패라고 단정하지 않는다', !/끝나지 않았습니다/.test(await c.info()), await c.info());
   c.syncMark = '2026-08-22T04:01:17Z';
   await c.setHidden(false);
@@ -494,13 +494,18 @@ async () => {
 async () => {
   // 워크플로가 실패하면 끝 표시가 영영 안 온다. 끝없이 세지 말고 사실대로 말한다.
   const c = await pollCase();
-  await c.tick(10.9 * 60000);
-  ok('10분 넘게는 기다려 준다 (워크플로가 10분까지 돈다)', /가져오는 중입니다 · 10분/.test(await c.info()), await c.info());
+  await c.tick(4.5 * 60000);
+  ok('4분대까지는 보통이라고 한다', /보통 1~4분 걸립니다/.test(await c.info()), await c.info());
+  await c.tick(60000);
+  ok('5분이 넘으면 다시 해 보는 중이라고 말한다',
+     /가져오는 중입니다 · 5분/.test(await c.info()) && /오래 걸리고 있습니다/.test(await c.info()), await c.info());
+  await c.tick(15.4 * 60000);
+  ok('20분 넘게는 기다려 준다 (워크플로가 20분까지 돈다)', /가져오는 중입니다 · 20분/.test(await c.info()), await c.info());
   await c.tick(10000);
   await c.page.waitForTimeout(400);
   const text = await c.info();
   ok('끝내 안 끝나면 실패한 것 같다고 말한다',
-     /11분이 지나도 끝나지 않았습니다/.test(text) && (await c.infoClass()).includes('fail'), text);
+     /21분이 지나도 끝나지 않았습니다/.test(text) && (await c.infoClass()).includes('fail'), text);
   ok('그때는 다시 누를 수 있다', !(await c.locked()));
   await c.close();
 },
