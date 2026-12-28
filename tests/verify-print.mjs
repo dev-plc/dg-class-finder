@@ -1507,7 +1507,7 @@ ok('옮긴 메모가 장에 그대로 나온다',
 
 // 2) 패널 · 목록
 const m0 = await memoState();
-ok('메모 패널은 접힌 채로 시작한다', !m0.open && /메모 넣기/.test(m0.btn), m0.btn);
+ok('메모 패널은 접힌 채로 시작한다', !m0.open && m0.btn === '📝 메모 넣기 ▾', m0.btn);
 ok('조작부에 메모 수 · 조 수 · 옮겼다는 말', m0.count === '메모 2개 · 3개 조이 브라우저에 있던 메모 2개를 옮겼습니다', m0.count);
 await page.click('#prMemoToggleBtn');
 await page.waitForTimeout(200);
@@ -1525,7 +1525,7 @@ for (const dark of [false, true]) {
   await page.evaluate(d => document.body.classList.toggle('dark-mode', d), dark);
   await page.waitForTimeout(700);                          // 다른 버튼은 0.6초에 걸쳐 바뀐다
   const on = await tone('#prMemoToggleBtn'), off = await tone('#prPickToggleBtn');
-  ok(`열리면 '✕ 메모 닫기' · 색이 뒤집힌다 (${dark ? '어두운' : '밝은'} 화면)`, m1.btn === '✕ 메모 닫기'
+  ok(`열리면 '📝 메모 닫기 ✕' (아이콘은 그대로) · 색이 뒤집힌다 (${dark ? '어두운' : '밝은'} 화면)`, m1.btn === '📝 메모 닫기 ✕'
      && (lum(on.bg) < 0.2) !== (lum(off.bg) < 0.2) && ratio(on.bg, off.bg) > 7 && ratio(on.bg, on.fg) > 7,
      `닫기 ${on.bg}/${on.fg} · 옆 버튼 ${off.bg}`);
 }
@@ -1806,6 +1806,49 @@ ok('부분 선택을 열면 메모가 닫힌다', !(await memoState()).open && a
    && await page.$eval('#prPickToggleBtn', el => el.classList.contains('on') && el.textContent.trim() === '✕ 목록 닫기'));
 await page.click('#prMemoToggleBtn');
 ok('메모를 열면 부분 선택이 닫힌다', (await memoState()).open && await page.$eval('#prPickList', el => el.hidden));
+// 열고 닫아도 화면이 안 움직인다 (v154) — 메뉴가 출석부를 밀면 닫을 때 그만큼 도로 올라와 출렁인다.
+// 크롬은 밀린 만큼 스크롤을 스스로 옮겨 가려 준다(사파리는 안 한다). 그 기능을 끄고도 재어 본다.
+await page.click('#prMemoToggleBtn');
+const shake = (btns, during) => page.evaluate(async ({ btns, during }) => {
+  const ctl = document.querySelector('.pr-controls');
+  const sheets = [...document.querySelectorAll('.pr-sheet')];
+  const at = () => [Math.round(scrollY), Math.round(ctl.getBoundingClientRect().top),
+                    ...sheets.map(s => Math.round(s.getBoundingClientRect().top))];
+  const from = at(); let worst = 0, grew = 0;
+  const h0 = ctl.offsetHeight;
+  // 그려진 화면만 본다 — 누른 직후의 값은 아직 아무도 못 본 것이다
+  const look = async () => { for (let i = 0; i < 4; i++) {
+    await new Promise(r => requestAnimationFrame(r));
+    at().forEach((v, k) => { worst = Math.max(worst, Math.abs(v - from[k])); });
+    grew = Math.max(grew, ctl.offsetHeight - h0); } };
+  for (const b of btns) {
+    document.getElementById(b).click(); await look();
+    if (during && b === btns[0]) { document.querySelector(during).click(); await look(); }
+  }
+  return { worst, grew, back: ctl.offsetHeight - h0 };
+}, { btns, during });
+const MEMO = 'prMemoToggleBtn', PICK = 'prPickToggleBtn';
+for (const [vname, vp] of [['PC', { width: 1100, height: 900 }], ['태블릿', { width: 1180, height: 740 }], ['휴대폰', { width: 390, height: 844 }]]) {
+  await page.setViewportSize(vp);
+  await page.waitForTimeout(450);                          // 크기를 바꾸면 버튼이 0.3초에 걸쳐 줄어든다
+  for (const anchor of [true, false]) {
+    await page.evaluate(a => { document.documentElement.style.overflowAnchor = a ? '' : 'none'; document.body.style.overflowAnchor = a ? '' : 'none'; }, anchor);
+    const got = [];
+    for (const y of [0, 330, 1200, 99999]) {               // 맨 위 · 막 붙은 자리 · 중간 · 맨 아래
+      await page.evaluate(v => window.scrollTo(0, v), y);
+      await page.waitForTimeout(50);
+      got.push(await shake([MEMO, MEMO]), await shake([MEMO, MEMO], '#prMemoPickBtn'),
+               await shake([PICK, PICK]), await shake([PICK, MEMO, PICK, PICK]));
+    }
+    ok(`메뉴를 열고 닫아도 출석부 · 스크롤 · 조작부가 안 움직인다 (${vname}${anchor ? '' : ' · 사파리처럼'})`,
+       got.every(g => g.worst <= 1 && g.grew > 30 && g.back === 0), JSON.stringify(got.map((g, i) => ({ i, ...g })).filter(g => g.worst > 1 || g.grew <= 30 || g.back)));
+  }
+}
+await page.evaluate(() => { document.documentElement.style.overflowAnchor = ''; document.body.style.overflowAnchor = ''; window.scrollTo(0, 0); });
+await page.setViewportSize({ width: 1100, height: 900 });
+if (await page.$eval('#prMemoPicks', el => !el.hidden)) { await page.click('#prMemoToggleBtn'); await page.click('#prMemoPickBtn'); }
+else await page.click('#prMemoToggleBtn');
+ok('메모가 다시 열려 있다', (await memoState()).open);
 // 조작부가 화면을 얼마나 가리나 — 태블릿 가로에서 목록 길이와 상관없이 60% 안
 await page.setViewportSize({ width: 1180, height: 740 });
 await page.waitForTimeout(150);
