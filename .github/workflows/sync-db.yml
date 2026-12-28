@@ -50,8 +50,10 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    # 시트가 늦게 열리는 날은 4분 50초씩 세 번까지 기다린다 (sync-sheet-to-db.mjs SHEET_TRY_MS).
+    # 10분이던 때는 두 번째를 기다리다 잘렸다 (2026-12-28).
     # 화면은 이보다 1분 더 기다린다 (admin.js SYNC_WAIT_MS). 여기를 고치면 거기도 고칠 것.
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 

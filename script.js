@@ -36,11 +36,11 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=151';
+} from './scripts/members-data.js?v=153';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=151';
-import { adminSignIn } from './scripts/admin-auth.js?v=151';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=151';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=153';
+import { adminSignIn } from './scripts/admin-auth.js?v=153';
+import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=153';
 
 // 1-1. 내 정보 기억
 //

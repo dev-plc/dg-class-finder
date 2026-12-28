@@ -85,33 +85,68 @@ console.log(`🔑 읽기 열쇠: ${GAS_READ_KEY ? '보냄' : '없음'}\n`);
 //
 // URL 이 정말 틀린 경우(‌/dev 로 끝난다든지)는 몇 번을 해도 404 다. 그때만
 // 고칠 곳을 안내한다.
+//
+// **답이 늦는 것은 따로 센다.** 시트가 무거워(IMPORTRANGE 4만 개) 여는 데 7초 ~ 5분 넘게 걸린다
+// (2026-12, 30번: 절반이 1분 안쪽, 열에 하나는 4분 가까이, 5분을 넘긴 것이 두 번).
+// 예전에는 요청이 5분에 끊기고(Node fetch 의 기본값) 다시 부른 것도 5분째 기다리다, 워크플로의
+// 10분 한도에 통째로 잘렸다 (2026-12-28). 그래서
+//   · 한 번에 4분 50초까지 기다린다. 5분을 넘겨 기다리면 Node 가 먼저 끊고 까닭을 안 알려 준다
+//   · 늦어서 끊은 것은 세 번까지. 끊어도 GAS 는 서버에서 끝까지 돌므로 다시 부르면 금방 오기도
+//     한다 (2026-12-26 — 5분에 끊기고 다시 불러 46초). 그 틈을 주려고 30초 쉰다. 짧게 끊고
+//     자꾸 부르면 느린 실행이 겹쳐 쌓일 뿐이다 (classfinder 가 90초로 해 보고 되돌렸다)
+//   · 다 합쳐 15분 30초다. 워크플로의 timeout-minutes 는 이보다 넉넉해야 한다
+//     (tests/verify-sync-retry.mjs 가 견준다)
 const RETRY_WAITS_MS = [3000, 10000, 30000];
+const SHEET_TRY_MS = 290000;
+const SLOW_TRIES = 3;
+const SLOW_WAIT_MS = 30000;
+// 검증이 15분을 기다릴 수는 없다. 시험할 때만 env 로 줄인다.
+const TIME_SCALE = Number(process.env.SYNC_TIME_SCALE) || 1;
+const tryMs = SHEET_TRY_MS * TIME_SCALE;
 
+/** 시트를 읽는다. 못 읽으면 { gas: null, slow: 늦어서 끊은 횟수, tries: 부른 횟수 } */
 async function readSheet() {
+  let slow = 0;
   for (let attempt = 0; ; attempt++) {
     const label = attempt ? ` (${attempt + 1}번째 시도)` : '';
+    const from = Date.now();
+    let late = false;
     try {
-      const res = await fetch(gasReadUrl(), { redirect: 'follow' });
+      // 끊는 시간은 본문을 다 받을 때까지다. 머리만 오고 매달리는 것도 막는다.
+      const res = await fetch(gasReadUrl(), { redirect: 'follow', signal: AbortSignal.timeout(tryMs) });
       if (res.ok) {
+        const gas = await res.json();
         if (attempt) console.log(`   다시 시도해서 받았습니다${label}.`);
-        return await res.json();
+        console.log(`   시트 응답 ${Math.round((Date.now() - from) / 1000)}초`);
+        return { gas, slow, tries: attempt + 1 };
       }
       console.log(`   ⚠️ GAS 응답 ${res.status}${label}`);
     } catch (err) {
-      console.log(`   ⚠️ GAS 요청 실패${label}: ${scrubKey(err.message)}`);
+      late = err?.name === 'TimeoutError';
+      console.log(late
+        ? `   ⚠️ 시트가 ${SHEET_TRY_MS / 1000}초 안에 답하지 않아 끊었습니다${label}`
+        : `   ⚠️ GAS 요청 실패${label}: ${scrubKey(err.message)}`);
     }
 
-    const wait = RETRY_WAITS_MS[attempt];
-    if (wait === undefined) return null;
+    if (late) slow++;
+    const wait = late ? SLOW_WAIT_MS : RETRY_WAITS_MS[attempt];
+    if (slow >= SLOW_TRIES || attempt >= RETRY_WAITS_MS.length) return { gas: null, slow, tries: attempt + 1 };
     console.log(`   ${wait / 1000}초 뒤 다시 시도합니다.`);
-    await new Promise(r => setTimeout(r, wait));
+    await new Promise(r => setTimeout(r, wait * TIME_SCALE));
   }
 }
 
 console.log('▶ 시트 읽기');
-const gas = await readSheet();
+const { gas, slow, tries } = await readSheet();
 if (!gas) {
-  console.log(`❌ GAS 를 ${RETRY_WAITS_MS.length + 1}번 불렀지만 모두 실패했습니다.`);
+  console.log(`❌ GAS 를 ${tries}번 불렀지만 모두 실패했습니다.`);
+  if (slow) {
+    // 주소가 틀린 것이 아니다. 시트가 무거워 늦는 것이라 고칠 곳이 다르다.
+    console.log(`   그중 ${slow}번은 시트가 너무 늦게 열려 끊은 것입니다. DB 는 건드리지 않았고, 앱에는 지난번 자료가 그대로 있습니다.`);
+    console.log('   지난 주차 탭에 남은 IMPORTRANGE 수식이 많으면 늦어집니다.');
+    console.log('   출석부(DB) 시트의 "점검 (읽기만)" 메뉴가 탭마다 몇 개인지 보여 줍니다.');
+    process.exit(1);
+  }
   console.log('   URL 이 /exec 로 끝나는지 확인하세요. /dev 는 본인만 접근할 수 있어 Actions 에서 404 입니다.');
   console.log('   배포를 새로 만들면 URL 이 바뀝니다. "배포 관리 → ✏️ → 새 버전" 으로 올리면 URL 이 유지됩니다.');
   console.log('   방금 재배포했다면 잠시 뒤 워크플로를 다시 돌려 보세요 (배포 중에는 404 가 납니다).');

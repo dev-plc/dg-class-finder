@@ -51,15 +51,15 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=151';
+} from './scripts/members-data.js?v=153';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=151';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=153';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=151';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=151';
-import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=151';
-import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=151';
+import { matches as hangulMatches } from './scripts/hangul.js?v=153';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=153';
+import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=153';
+import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=153';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -286,8 +286,10 @@ setSyncInfo(syncIdleMessage());
 // 끝난 것은 여기서 따로 묻지 않는다. 자동 새로고침(startAutoRefresh)이 dg_sync_log 의 끝 표시를
 // 보고 자료를 다시 읽으면, 그 뒤에 불리는 renderLastSync 가 알아챈다.
 const SYNC_TICK_MS = 5000;
-// 워크플로가 10분에서 잘린다 (sync-db.yml timeout-minutes). 1분은 시작을 기다리는 몫이다.
-const SYNC_WAIT_MS = 11 * 60 * 1000;
+// 워크플로가 20분에서 잘린다 (sync-db.yml timeout-minutes). 1분은 시작을 기다리는 몫이다.
+const SYNC_WAIT_MS = 21 * 60 * 1000;
+// 이보다 오래 걸리면 시트가 늦게 열리는 날이다. 멈춘 것이 아니라 다시 해 보는 중이라고 말한다.
+const SYNC_LONG_MS = 5 * 60 * 1000;
 
 /** 진행 중인 가져오기. { started: 누른 때, before: 누르기 전의 끝 표시, timer } */
 let syncWatch = null;
@@ -315,7 +317,9 @@ function watchSync(started, before) {
         if (passed > SYNC_WAIT_MS && !document.hidden) { giveUpSync(watch); return; }
         const sec = Math.floor(passed / SYNC_TICK_MS) * SYNC_TICK_MS / 1000;
         setSyncInfo(`가져오는 중입니다 · ${secondsText(sec)} 지남. ` +
-                    '보통 1~4분 걸립니다. 끝나면 저절로 새로 읽습니다.', 'ok');
+                    (passed < SYNC_LONG_MS ? '보통 1~4분 걸립니다.'
+                        : '시트가 늦게 열려 오래 걸리고 있습니다. 길면 20분까지 다시 해 봅니다.') +
+                    ' 끝나면 저절로 새로 읽습니다.', 'ok');
         // 누른 때부터 5 · 10 · 15초에 맞춘다
         watch.timer = setTimeout(tick, SYNC_TICK_MS - passed % SYNC_TICK_MS);
     };

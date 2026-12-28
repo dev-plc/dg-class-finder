@@ -5,6 +5,7 @@
 
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, makeReporter } from './lib/harness.mjs';
 
@@ -14,12 +15,20 @@ const { ok, done } = makeReporter('동기화 재시도');
 // GAS 대역. 앞의 N 번은 404 를 주고 그 뒤로는 정상 응답한다.
 let failFirst = 0;
 let calls = 0;
+// 앞의 N 번은 대답하지 않고 매달려 둔다. 'body' 면 머리만 보내고 본문에서 매달린다.
+let hangFirst = 0, hangAt = 'start';
+const hanging = [];
 // 읽기 열쇠 (GAS v33~). wantKey 가 있으면 진짜 GAS 처럼 ?key= 가 같을 때만 읽어 준다.
 let wantKey = '';
 const seenUrls = [];
 const gas = createServer((req, res) => {
   calls++;
   seenUrls.push(req.url);
+  if (calls <= hangFirst) {
+    if (hangAt === 'body') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.write('{"success":'); }
+    hanging.push(res);
+    return;
+  }
   if (calls <= failFirst) { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': 'application/json' });
   const got = new URL(req.url, 'http://x').searchParams.get('key') || '';
@@ -66,7 +75,7 @@ ok('시트 읽기 단계는 넘어간다', /대상을 정할 수 없습니다/.t
 
 // --- 계속 실패하면 안내하고 멈춘다 ------------------------------------------
 failFirst = 99; calls = 0;
-const never = await run();
+const never = await run({ SYNC_TIME_SCALE: '0.02' });      // 쉬는 시간만 줄인다 (43초 → 1초)
 ok('끝까지 실패하면 멈춘다', never.status === 1, `종료코드 ${never.status}`);
 ok('여러 번 시도한 것을 알린다', /4번 불렀지만 모두 실패/.test(never.stdout),
    never.stdout.split('\n').filter(Boolean).slice(-4).join(' | '));
@@ -78,6 +87,47 @@ const masked = spawnSync(process.execPath, ['-e',
   "console.log(m('https://script.google.com/macros/s/AKfycb-secret-id/exec'))"],
   { encoding: 'utf8' }).stdout.trim();
 ok('로그에 배포 ID 를 남기지 않는다', masked === 'https://script.google.com/macros/s/***/exec', masked);
+
+// --- 시트가 대답하지 않는다 -------------------------------------------------
+//
+// 2026-12-28 실제로 난 일: 시트가 무거워 5분이 지나도 답이 없었다. 요청이 끊기고, 다시 부른 것도
+// 5분째 기다리다 워크플로의 10분 한도에 통째로 잘렸다. 기록에는 'canceled' 뿐이었다.
+const SCALE = { SYNC_TIME_SCALE: '0.003' };                // 290초 → 0.87초
+const gasLines = (r) => r.stdout.split('\n').filter(l => /GAS|시트|시도/.test(l)).join(' | ');
+
+failFirst = 0; calls = 0; hangFirst = 1; hangAt = 'start';
+const slowOnce = await run(SCALE);
+ok('답이 없으면 끊고 다시 부른다', calls === 2, `${calls}회 호출`);
+ok('까닭을 말한다 (fetch failed 가 아니라)',
+   /290초 안에 답하지 않아 끊었습니다/.test(slowOnce.stdout) && !/fetch failed/.test(slowOnce.stdout), gasLines(slowOnce));
+ok('다시 받아서 다음 단계로 간다', /대상을 정할 수 없습니다/.test(slowOnce.stdout), gasLines(slowOnce));
+ok('시트가 몇 초 만에 답했는지 남긴다', /시트 응답 \d+초/.test(slowOnce.stdout));
+
+calls = 0; hangFirst = 1; hangAt = 'body';
+const slowBody = await run(SCALE);
+ok('답을 하다 말고 멈춰도 끊고 다시 부른다', calls === 2 && /대상을 정할 수 없습니다/.test(slowBody.stdout),
+   `${calls}회 · ${gasLines(slowBody)}`);
+
+calls = 0; hangFirst = 99; hangAt = 'start';
+const slowAll = await run(SCALE);
+ok('세 번까지만 기다린다', slowAll.status === 1 && calls === 3, `종료코드 ${slowAll.status} · ${calls}회`);
+ok('시트가 늦게 열린 것이라고 말한다', /3번은 시트가 너무 늦게 열려/.test(slowAll.stdout) && /IMPORTRANGE/.test(slowAll.stdout),
+   slowAll.stdout.trim().split('\n').slice(-4).join(' | '));
+ok('주소를 의심하라고 하지 않는다 — 주소는 맞다', !/\/exec 로 끝나는지/.test(slowAll.stdout));
+hangFirst = 0;
+hanging.forEach(r => r.destroy());
+
+// 다 기다린 시간이 워크플로 한도를 넘으면 까닭을 말하기 전에 잘린다. 그날 그랬다.
+{
+  const src = readFileSync(join(ROOT, 'scripts/sync-sheet-to-db.mjs'), 'utf8');
+  const num = (name) => Number(src.match(new RegExp(`const ${name} = (\\d+);`))?.[1]);
+  const [tryMs, tries, rest] = ['SHEET_TRY_MS', 'SLOW_TRIES', 'SLOW_WAIT_MS'].map(num);
+  const worst = (tryMs * tries + rest * (tries - 1)) / 60000;
+  const limit = Number(readFileSync(join(ROOT, '.github/workflows/sync-db.yml'), 'utf8').match(/timeout-minutes:\s*(\d+)/)?.[1]);
+  ok('다 기다려도 워크플로 한도까지 3분 넘게 남는다 (준비 · DB 쓰기 몫)', limit - worst >= 3,
+     `기다림 ${worst}분 · 한도 ${limit}분`);
+  ok('Node 가 저절로 끊는 5분보다 먼저 끊는다 — 그래야 까닭을 안다', tryMs < 300000, `${tryMs / 1000}초`);
+}
 
 // --- 읽기 열쇠 (GAS v33~) ---------------------------------------------------
 //
