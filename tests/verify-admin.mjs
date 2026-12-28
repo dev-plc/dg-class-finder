@@ -467,15 +467,25 @@ ok('첫 화면이 개인별 보기로 열린다',
   const T = (sel) => p.$eval(sel, e => e.innerText.replace(/\s+/g, ' ').trim()).catch(() => '');
   const hit = async (k) => { await p.click(`[data-k="${k}"]`); await p.waitForTimeout(150); };
   const row = (team) => p.$$eval('.lq-teams > tbody > tr', (rs, n) => rs.map(r => r.innerText.replace(/\s+/g, ' ').trim()).find(x => x.startsWith(n + ' ')) || '', team);
+  const top = () => p.$eval('.lq-top', (e) => {      // 달 고르개는 고른 달만 읽는다
+    const c = e.cloneNode(true); c.querySelector('select').replaceWith(e.querySelector('select').selectedOptions[0].text + ' ');
+    return c.textContent.replace(/\s+/g, ' ').trim();
+  });
+  const open = async () => { if (await p.$('[data-k="setup"][aria-expanded="false"]')) await hit('setup'); };
+  const kept = lfx.lunchReq.requests.splice(0);        // 받기 전에는 아직 아무도 안 넣었다
   await p.click('.tab-btn[data-tab="lunch"]'); await p.waitForSelector('.lq-card');
 
-  ok('김밥 탭: 처음은 닫혀 있고 조장 화면에 안 보인다고 말한다', /3월 김밥 신청 받기/.test(await T('.lq-top')) && /닫혀 있습니다. 조장 화면에 김밥 칸이 안 보입니다/.test(await T('.lq-top')), await T('.lq-top'));
+  ok('김밥 탭: 처음은 닫혀 있고 조장 화면에 안 보인다고 말한다', /3월 김밥 신청안 받음조장 화면에 김밥 칸이 안 보입니다. '자동' 을 누르면/.test(await top()), await top());
+  ok('김밥 탭: 받기 전에는 재촉하지 않는다 (빨간 조 · 보낼 문구가 없다)', !(await p.$('.lq-miss')) && !(await p.$('[data-k="msg"]')) && /받기 전/.test(await row('YM1')) && /아직 받기 전입니다/.test(await T('.lq-card')), await row('YM1'));
+  lfx.lunchReq.requests.push(...kept); await hit('reload');
   await hit('mode-auto');
-  ok('김밥 탭: 자동을 누르면 언제 닫히는지 말한다', lfx.lunchReq.mode === 'auto' && /지금 받는 중입니다. 3\/6\(토\) 밤에 닫힙니다/.test(await T('.lq-top')) && await p.getAttribute('[data-k="mode-auto"]', 'aria-pressed') === 'true', await T('.lq-top'));
+  ok('김밥 탭: 자동을 누르면 언제 닫히는지 말한다', lfx.lunchReq.mode === 'auto' && /받는 중3\/6\(토\) 밤에 닫힙니다/.test(await top()) && await p.getAttribute('[data-k="mode-auto"]', 'aria-pressed') === 'true', await top());
+  ok('김밥 탭: 받는 중에는 기간 · 메모를 한 줄로 접는다', /기간 3월 한 달 전체 \(4주\).*안내 메모 1개/.test(await T('.lq-set')) && !(await p.$('.lq-memo')), await T('.lq-set'));
+  await open();
   ok('김밥 탭: 메모는 글자 그대로 · 줄바꿈까지 보인다', (await p.$eval('.lq-memo p', e => e.innerText)) === '첫 메모\n둘째 줄 <i>기울임</i>');
 
   // --- 현황 ---
-  ok('김밥 탭: 입력한 조 · 신청 인원 (온라인은 재촉하지 않는다)', /입력한 조 1 \/ 3/.test(await T('.lq-nums')) && /신청 3명/.test(await T('.lq-nums')), await T('.lq-nums'));
+  ok('김밥 탭: 입력한 조 · 신청 인원 (온라인은 재촉하지 않는다)', /입력한 조 1 \/ 3/.test(await T('.lq-nums')) && /신청한 사람 3명/.test(await T('.lq-nums')), await T('.lq-nums'));
   ok('김밥 탭: 주마다 · 장소마다 수량', await T('.lq-weeks tbody') === '온라인 1 1 1 1 칼빈 1 2 1 1 합계 2 3 2 2' || await T('.lq-weeks tbody') === '칼빈 1 2 1 1 온라인 1 1 1 1 합계 2 3 2 2', await T('.lq-weeks tbody'));
   ok('김밥 탭: 아직 입력 안 한 조에 온라인은 없다', await T('.lq-miss') === 'YM1 남1', await T('.lq-miss'));
   ok('김밥 탭: 조마다 신청 · 상태 · 시각 (한국 시각)', /YF1 칼빈 김하나 2 \/ 3 입력함 · 2\/28 14:20 고치기/.test(await row('YF1')) && /남1 칼빈 \(조장 없음\) – \/ 1 아직 대신 입력/.test(await row('남1')) && /O1 온라인 오로라 1 \/ 1 필요할 때만/.test(await row('O1')), [await row('YF1'), await row('남1'), await row('O1')].join(' | '));
@@ -500,11 +510,13 @@ ok('첫 화면이 개인별 보기로 열린다',
   await hit('refit');
   ok('김밥 탭: 맞추면 달 전체로 신청한 사람만 새 기간으로 간다', sent.length === 1 && sent[0].action === 'lunch' && sent[0].token === ADMIN_TOKEN && !sent[0].by && JSON.stringify(sent[0].people) === JSON.stringify([{ name: '김하나', phone: '1111', dates: MAR.slice(0, 2) }]), JSON.stringify(sent));
   await hit('close-auto'); await hit('period');
-  ok('김밥 탭: 마감일을 저절로로 되돌린다', lfx.lunchReq.periods['2027-03'].close === null && /3\/6\(토\)/.test(await T('.lq-top')));
+  ok('김밥 탭: 마감일을 저절로로 되돌린다', lfx.lunchReq.periods['2027-03'].close === null && /3\/6\(토\)/.test(await top()));
 
   // --- 메모 ---
   await hit('note-new'); await p.fill('.lq-edit textarea', '○○은행 000-0000\n받는 곳: 방송실  \n'); await p.click('.lq-edit .lq-go'); await p.waitForTimeout(150);
-  await hit('note-edit-1'); await p.fill('.lq-edit textarea', '고친 메모'); await p.click('.lq-edit .lq-go'); await p.waitForTimeout(150);
+  await hit('note-edit-1'); await p.fill('.lq-edit textarea', '쓰던 글'); yes = false; pr.length = 0; await hit(`note-del-${lfx.lunchReq.notes[1].id}`); await hit('setup');
+  ok('김밥 탭: 쓰던 메모를 버리기 전에 묻고, 아니라면 그대로 둔다', pr.length === 2 && await p.inputValue('.lq-edit textarea') === '쓰던 글', pr.join()); yes = true;
+  await p.fill('.lq-edit textarea', '고친 메모'); await p.click('.lq-edit .lq-go'); await p.waitForTimeout(150);
   ok('김밥 탭: 메모를 더하고 고친다', JSON.stringify(lfx.lunchReq.notes.map(n => n.body)) === JSON.stringify(['고친 메모', '○○은행 000-0000\n받는 곳: 방송실']), JSON.stringify(lfx.lunchReq.notes));
   await hit('note-del-1');
   ok('김밥 탭: 지우기 전에 한 번 묻는다', /지울까요/.test(await T('.lq-memo')) && lfx.lunchReq.notes.length === 2);
@@ -515,7 +527,9 @@ ok('첫 화면이 개인별 보기로 열린다',
   sent.length = 0; await hit('fix-남1'); await hit('all-p6'); await hit(`one-p6-${MAR[3]}`); await hit('fix-save');
   ok('김밥 탭: 조장이 없는 조를 대신 입력한다 (정해 둔 주 + 다른 주 하나)', sent.length === 1 && sent[0].people[0].dates.join() === [...MAR.slice(0, 2), MAR[3]].join() && /1 \/ 1 관리자 입력/.test(await row('남1')), JSON.stringify(sent) + await row('남1'));
   ok('김밥 탭: 따로 신청한 주도 수량에 나온다', /3\/28/.test(await T('.lq-weeks thead')) && /합계 3 4 1 2$/.test(await T('.lq-weeks tbody')), await T('.lq-weeks tbody'));
-  await hit('fix-YM1'); await hit('all-p4');
+  await hit('miss-YM1'); await hit('all-p4');
+  yes = false; pr.length = 0; await hit('fix-남1');
+  ok('김밥 탭: 빨간 조를 누르면 대신 입력이 열리고, 고르던 것을 버리기 전에 묻는다', pr.length === 1 && await p.getAttribute('[data-k="all-p4"]', 'aria-pressed') === 'true', pr.join()); yes = true;
   reply = () => ({ success: false, version: 37, code: 'lunch-db', message: '시트에는 적혔는데 앱 기록에 넣지 못했습니다. 저장을 한 번 더 눌러 주세요.' });
   await hit('fix-save');
   ok('김밥 탭: 저장이 안 되면 까닭을 말하고 고르던 것이 남는다', /한 번 더 눌러 주세요/.test(await T('.lq-say.bad')) && await p.getAttribute('[data-k="all-p4"]', 'aria-pressed') === 'true', await T('.lq-say'));
@@ -524,13 +538,13 @@ ok('첫 화면이 개인별 보기로 열린다',
   lfx.lunch = lfx.lunch.filter(l => l.member_id !== 'p4'); await hit('reload');
   ok('김밥 탭: 시트의 김밥 탭과 어긋난 사람이 있으면 알린다', /김밥 탭과 다른 사람이 1명 있습니다 \(YM1 최네오\)/.test(await T('.lq-say.bad')), await T('.lq-say.bad'));
 
-  // --- 다른 달 · 지금 열기 · 닫기 · 실패 ---
+  // --- 다른 달 · 지금 열기 · 받지 않음 · 실패 ---
   await p.selectOption('#lqMonth', '2027-04'); await p.waitForTimeout(200);
-  ok('김밥 탭: 다른 달을 미리 볼 수 있다', /4월 김밥 신청 받기 3\/28\(일\)에 저절로 열리고, 4\/3\(토\) 밤에 닫힙니다/.test(await T('.lq-top')), await T('.lq-top'));
+  ok('김밥 탭: 다른 달을 미리 볼 수 있다', /4월 김밥 신청열릴 예정3\/28\(일\)에 저절로 열리고, 4\/3\(토\) 밤에 닫힙니다/.test(await top()), await top());
   await hit('mode-open');
-  ok('김밥 탭: 지금 열기는 보고 있는 달을 연다', lfx.lunchReq.mode === 'open' && lfx.lunchReq.openMonth === '2027-04' && /지금 받는 중입니다/.test(await T('.lq-top')));
+  ok('김밥 탭: 지금 열기는 보고 있는 달을 연다', lfx.lunchReq.mode === 'open' && lfx.lunchReq.openMonth === '2027-04' && /받는 중/.test(await top()));
   today = '2027-04-05'; await hit('reload');
-  ok('김밥 탭: 마감이 지난 달은 닫힌 것으로 보인다', /4\/3\(토\) 밤에 마감했습니다/.test(await T('.lq-top')) && await p.getAttribute('[data-k="mode-closed"]', 'aria-pressed') === 'true', await T('.lq-top'));
+  ok('김밥 탭: 마감이 지난 달은 닫힌 것으로 보인다', /마감4\/3\(토\) 밤에 마감했습니다/.test(await top()) && await p.getAttribute('[data-k="mode-closed"]', 'aria-pressed') === 'true', await T('.lq-top'));
   await hit('mode-open');
   ok('김밥 탭: 마감이 지난 달을 열려 하면 무엇을 할지 알린다', /마감일을 먼저 늦춘 뒤/.test(await T('.lq-top .lq-say')), await T('.lq-top'));
   rpcFail = () => ({ status: 401, body: { code: '42501', message: 'permission denied' } }); await hit('mode-closed');
@@ -539,7 +553,7 @@ ok('첫 화면이 개인별 보기로 열린다',
   await p.waitForFunction(() => document.querySelectorAll('.team-card').length > 0); await p.click('.tab-btn[data-tab="lunch"]'); await p.waitForTimeout(300);
   ok('김밥 탭: SQL 을 아직 안 돌렸으면 무엇을 실행할지 말한다', /dg_lunch_request\.sql/.test(await T('#lunchTab')), await T('#lunchTab'));
   rpcFail = () => null; await p.click('#lunchTab .lq-plain'); await p.waitForTimeout(300);
-  ok("김밥 탭: '다시 시도' 로 열린다", /김밥 신청 받기/.test(await T('.lq-top')));
+  ok("김밥 탭: '다시 시도' 로 열린다", /김밥 신청/.test(await top()));
   await p.emulateMedia({ media: 'print' });
   ok('김밥 탭: 인쇄에 섞이지 않는다', !(await p.isVisible('#lunchTab')));
   await p.emulateMedia({ media: 'screen' });

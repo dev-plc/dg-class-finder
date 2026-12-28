@@ -260,10 +260,10 @@ await page.setViewportSize({ width: 375, height: 812 });
 await page.click('.tab-btn[data-tab="lunch"]');
 await page.waitForSelector('.lq-card');
 await page.click('[data-k="fix-Y12"]');
-await page.click('[data-k="note-edit-1"]');
+await page.click('[data-k="setup"]'); await page.click('[data-k="note-edit-1"]');
 const lunchLook = await page.evaluate(() => ({
   over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  small: [...document.querySelectorAll('.lq-card button')].filter(b => b.offsetHeight < 34).map(b => `${b.textContent} ${b.offsetHeight}`),
+  small: [...document.querySelectorAll('.lq-card button')].filter(b => b.offsetHeight < 40).map(b => `${b.textContent} ${b.offsetHeight}`),
   split: [...document.querySelectorAll('.lq-card button')].filter(b => b.offsetHeight > b.offsetWidth * 1.6).map(b => b.textContent),
   cut: [...document.querySelectorAll('.lq-card > *, .lq-memo, .lq-nums')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length,
 }));

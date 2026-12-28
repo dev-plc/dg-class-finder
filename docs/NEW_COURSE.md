@@ -7,7 +7,7 @@
 
 1. **SQL 셋** — Supabase → SQL Editor 에서 차례로. 결과의 `anon_can_read` 가 모두 `false`
    `supabase/dg_archive.sql` → `supabase/dg_lunch_request.sql`(김밥 신청) → `supabase/dg_lookup.sql`(다시)
-2. 앱 v143 이 사이트에 나간 뒤 **`scripts/gas/doGet.js` v37** — **dev 계정의 독립 프로젝트**에 붙여넣고 `배포 관리 → ✏️ → 새 버전`
+2. 앱 v144 가 사이트에 나간 뒤 **`scripts/gas/doGet.js` v37** — **dev 계정의 독립 프로젝트**에 붙여넣고 `배포 관리 → ✏️ → 새 버전`
 3. **`scripts/gas/sheet-bound/dgArchive.gs` v8** — **출석부(DB) 시트에 붙은 프로젝트**에 붙여넣고 저장 → 시트를 새로 연다. 배포는 없다.
    메뉴 `새 기수 준비` 가 생긴다
 4. 보관용으로 쓸 **빈 스프레드시트**를 하나 만든다. ⚠️ 생년월일 · 연락처가 들어간다 — 교역자들이 보는 보기용이 아닌 **비공개** 파일

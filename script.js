@@ -33,11 +33,11 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=143';
+} from './scripts/members-data.js?v=144';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=143';
-import { adminSignIn } from './scripts/admin-auth.js?v=143';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=143';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=144';
+import { adminSignIn } from './scripts/admin-auth.js?v=144';
+import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=144';
 
 // 1-1. 내 정보 기억
 //
@@ -1012,9 +1012,7 @@ function renderTeamMembers(members, teamName, role) {
                         ${escapeHtml(m.name)}(${escapeHtml(m.phone)}) ${lunchIcon}
                     </span>
                 </div>
-                <span class="member-role-tag">
-                    ${escapeHtml(m.role || '조원')}
-                </span>
+                ${m.role && String(m.role).trim() !== '조원' ? `<span class="member-role-tag">${escapeHtml(m.role)}</span>` : ''}
             </div>
         `;
     }).join('');
@@ -1074,15 +1072,27 @@ function lunchDates(req, uuid) {
 
 function lunchBtnText(req, uuid) {
     const dates = lunchDates(req, uuid);
-    if (!dates.length) return '신청';
+    if (!dates.length) return '+ 신청';
     // 관리자가 이 사람만 다른 주로 고쳐 두었으면 그렇다고 보인다.
     return req.dates.every(d => dates.includes(d)) ? '🍙 신청함' : `🍙 ${dates.length}주만`;
+}
+
+// 명단은 폰에서 두 화면 아래에 있다. 신청을 받는 동안에는 결과 카드 맨 위에서 알리고 데려간다.
+function renderLunchJump(req) {
+    const jump = document.getElementById('lunchJump');
+    if (!jump) return;
+    jump.hidden = !req;
+    if (!req) { jump.innerHTML = ''; return; }
+    jump.innerHTML = `<span><b>🍙 ${monthText(req.month)} 김밥 신청 받는 중</b>`
+        + `<small>${dayText(req.closeOn)} 밤까지 · ${req.entered ? '입력함' : '아직 입력 전'}</small></span>`
+        + `<i>${req.entered ? '보기' : '입력하기'} ↓</i>`;
 }
 
 function renderLunchNote(req) {
     const box = document.getElementById('lunchNote');
     if (!box) return;
     box.hidden = !req;
+    renderLunchJump(req);
     if (!req) { box.innerHTML = ''; return; }
 
     const month = monthText(req.month);
@@ -1090,7 +1100,8 @@ function renderLunchNote(req) {
     box.innerHTML = `
         <div class="lr-top">
             <b>🍙 ${month} 김밥 신청을 받습니다</b>
-            <span class="lr-when">${escapeHtml(periodText(req.month, req.dates, req.classDates))}</span>
+            <span class="lr-when">${escapeHtml(isFullMonth(req.dates, req.classDates)
+                ? `한 달 전체 · ${req.dates.map(mdText).join(', ')}` : periodText(req.month, req.dates, req.classDates))}</span>
             <span>${dayText(req.closeOn)} 밤까지 고칠 수 있습니다</span>
         </div>
         <div class="lr-acts">
@@ -1246,6 +1257,7 @@ function refreshSaveBar() {
     const present = checks.filter(cb => cb.checked).length;
     const changes = changedChecks().length;
     const lunch = shownLunch();
+    if (lunch) renderLunchJump(lunch);      // 저장하면 맨 위의 '아직 입력 전' 도 바뀐다
 
     // 저장은 명단 전체를 O/X 로 쓴다. 버튼의 수도 **실제로 쓰는 수**여야 한다 —
     // '변경 1건' 이라 적고 12명을 쓰면 나중에 결석이 왜 늘었는지 알 수 없다.
@@ -1257,12 +1269,14 @@ function refreshSaveBar() {
         const on = people.filter(m => lunchOn(lunch, m._uuid)).length;
         const weeks = isFullMonth(lunch.dates, lunch.classDates) ? '' : ` (${lunch.dates.length}주)`;
         const line = document.createElement('em');
+        // 김밥만 고칠 때 '결석 7' 이 저장되는 것처럼 보이면 안 된다.
+        info.textContent = changes ? `✅ 출석 ${present} · 결석 ${checks.length - present} · 저장 전` : '✅ 출석 · 바뀐 것 없음';
         line.textContent = `🍙 ${monthText(lunch.month)} 김밥 ${on}명${weeks}`
             + (lunchDirty() ? ' · 저장 전' : lunch.entered ? ' · 저장됨' : ' · 아직 입력 전');
         info.append(document.createElement('br'), line);
         const some = changes > 0 || lunchDirty();
         btn.disabled = !some;
-        btn.textContent = some ? '저장하기' : '변경 사항 없음';
+        btn.textContent = '저장하기';      // 바뀐 것이 없으면 꺼진다. 글자가 같아야 줄이 흔들리지 않는다
         bar.classList.toggle('has-changes', some);
         return;
     }
@@ -1667,6 +1681,8 @@ function initEventListeners() {
     // 김밥 신청 — 안내 띠의 버튼과 줄마다의 신청 버튼. 명단은 다시 그려지므로 바깥에서 받는다.
     document.getElementById('teamMemberList')?.addEventListener('click', onLunchClick);
     document.getElementById('lunchNote')?.addEventListener('click', onLunchClick);
+    document.getElementById('lunchJump')?.addEventListener('click', () =>
+        document.getElementById('lunchNote')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 
     // 지난 과제 펼치기·접기
     const hwMore = document.getElementById('myHomeworkMoreBtn');

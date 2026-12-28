@@ -474,6 +474,7 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
     await p2.waitForTimeout(200);
   };
   const see = () => p2.evaluate(() => ({
+    jump: document.getElementById('lunchJump').hidden ? null : document.getElementById('lunchJump').innerText.replace(/\s+/g, ' ').trim(),
     note: document.getElementById('lunchNote').hidden ? null : document.getElementById('lunchNote').innerText,
     rows: [...document.querySelectorAll('#teamMemberList .lr-row:not(.lr-head)')].map(r => [r.querySelector('.member-name')?.textContent.replace(/\(.*/, ''), r.querySelector('.lr-btn').textContent, r.querySelector('.lr-btn').getAttribute('aria-pressed'), !!r.querySelector('.lr-prev')]),
     head: document.querySelector('#teamMemberList .lr-head')?.innerText.replace(/\s+/g, ' ') || '',
@@ -490,7 +491,10 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   await enter();
   let v = await see();
   ok('김밥: 받는 동안 안내 띠에 달 · 기간 · 마감 · 메모가 보인다',
-     /12월 김밥 신청을 받습니다/.test(v.note) && /12월 한 달 전체 \(4주\)/.test(v.note) && /12\/6\(토\) 밤까지/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
+     /12월 김밥 신청을 받습니다/.test(v.note) && /한 달 전체 · 12\/7, 12\/14, 12\/21, 12\/28/.test(v.note) && /12\/6\(토\) 밤까지/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
+  ok('김밥: 맨 위에서 받는 중이라고 알린다', /12월 김밥 신청 받는 중 12\/6\(토\) 밤까지 · 아직 입력 전 입력하기/.test(v.jump), v.jump);
+  await p2.evaluate(() => scrollTo(0, 0)); await p2.click('#lunchJump');
+  ok('김밥: 띠를 누르면 신청 칸으로 간다', await p2.waitForFunction(() => { const t = document.getElementById('lunchNote').getBoundingClientRect().top; return t >= 0 && t < innerHeight / 2; }, null, { timeout: 4000 }).then(() => true, () => false));
   ok('김밥: 메모는 글자 그대로 보인다 (태그로 읽지 않는다)', v.note.includes('<b>○○은행</b>'));
   ok('김밥: 두 칸의 머리글이 무엇의 칸인지 말한다', /11\/30 출석/.test(v.head) && /12월 김밥 한 달/.test(v.head), v.head);
   ok('김밥: 지난달에 신청한 사람만 표시된다', v.rows.map(r => r[3]).join() === 'true,false,true,false', JSON.stringify(v.rows));
@@ -502,7 +506,7 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
 
   await tap('김조장'); await tap('이조원');
   v = await see();
-  ok('김밥: 누르면 그 줄만 바뀌고 저장 전이라고 말한다', v.rows.map(r => r[2]).join() === 'true,true,false,false' && /2명 · 저장 전/.test(v.bar) && !v.off, v.bar);
+  ok('김밥: 누르면 그 줄만 바뀌고 저장 전이라고 말한다', v.rows.map(r => r[2]).join() === 'true,true,false,false' && /2명 · 저장 전/.test(v.bar) && /출석 · 바뀐 것 없음/.test(v.bar) && !/결석/.test(v.bar) && !v.off, v.bar);
   await save();
   ok('김밥: 김밥만 누르면 **출석은 안 나간다**', sent.length === 1 && sent[0].action === 'lunch' && !('batch' in sent[0]), JSON.stringify(sent));
   ok('김밥: 처음 저장은 조원 전부를 보낸다 (안 하는 사람도 입력한 것으로 남는다)',
@@ -512,7 +516,7 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   ok('김밥: 저장했다고 말한다', /12월 김밥 2명 저장 완료/.test(v.bar), v.bar);
   await p2.clock.runFor(3000);
   v = await see();
-  ok('김밥: 조금 뒤 저장됨 · 버튼은 꺼진다', /2명 · 저장됨/.test(v.bar) && v.off, v.bar);
+  ok('김밥: 조금 뒤 저장됨 · 버튼은 꺼지고 맨 위 띠도 바뀐다', /2명 · 저장됨/.test(v.bar) && v.off && /입력함 보기/.test(v.jump), v.bar + v.jump);
 
   sent.length = 0; await check('이조원'); await save();
   ok('김밥: 출석만 고치면 **김밥은 안 나간다**', sent.length === 1 && Array.isArray(sent[0].batch), JSON.stringify(sent.map(b => b.action || 'att')));
@@ -525,17 +529,17 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   await p2.clock.runFor(3000);
   await tap('새로온이');
   await p2.selectOption('#sessionPicker', '2025-11-09'); await p2.waitForTimeout(200);
-  ok('김밥: 회차를 바꿔도 고른 것이 남는다', await btns() === '🍙 신청함,신청,신청,🍙 신청함', await btns());
+  ok('김밥: 회차를 바꿔도 고른 것이 남는다', await btns() === '🍙 신청함,+ 신청,+ 신청,🍙 신청함', await btns());
   sent.length = 0; answer = false; await check('김조장'); await save();
   ok("김밥: '지난 회차' 확인에서 멈추면 김밥도 안 나간다", sent.length === 0 && said.some(t => /11\/09|지난/.test(t)), said.join('|'));
   answer = true; await check('김조장');
   await p2.click('#searchBtn'); await p2.waitForTimeout(300);
-  ok('김밥: 다시 조회해도 고른 것이 남는다', await btns() === '🍙 신청함,신청,신청,🍙 신청함', await btns());
+  ok('김밥: 다시 조회해도 고른 것이 남는다', await btns() === '🍙 신청함,+ 신청,+ 신청,🍙 신청함', await btns());
 
   // 관리자가 한 사람만 다른 주로 고쳐 두었다
   reset({ requests: MEMBERS.map((m, i) => ({ member_id: m.id, month: '2025-12', dates: i === 1 ? DEC.slice(0, 1) : [], saved_at: '2025-11-30T01:00:00Z', by_admin: true })) });
   await enter();
-  ok('김밥: 관리자가 한 주만 넣은 사람은 그렇게 보인다', await btns() === '신청,🍙 1주만,신청,신청', await btns());
+  ok('김밥: 관리자가 한 주만 넣은 사람은 그렇게 보인다', await btns() === '+ 신청,🍙 1주만,+ 신청,+ 신청', await btns());
   await tap('김조장'); await save();
   ok('김밥: 누르지 않은 사람은 보내지 않는다 (관리자가 고친 것을 덮지 않는다)', sent.length === 1 && sent[0].people.map(p => p.name).join() === '김조장'
      && lfx.lunchReq.requests.find(r => r.member_id === 'u2').dates.length === 1, JSON.stringify(sent));
@@ -543,7 +547,7 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   // 지난달과 같게 · 신청 없음
   reset(); await enter();
   await p2.click('[data-lunch-all="prev"]');
-  ok("김밥: '지난달과 같게' 는 지난달에 한 사람만 켠다", await btns() === '🍙 신청함,신청,🍙 신청함,신청', await btns());
+  ok("김밥: '지난달과 같게' 는 지난달에 한 사람만 켠다", await btns() === '🍙 신청함,+ 신청,🍙 신청함,+ 신청', await btns());
   await p2.click('[data-lunch-all="none"]');
   v = await see();
   ok("김밥: '신청 없음' 은 아무도 없어도 저장할 수 있다", v.rows.every(r => r[2] === 'false') && !v.off && /0명 · 저장 전/.test(v.bar), v.bar);
@@ -572,11 +576,11 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   await p2.clock.runFor(7000); reply = null; said.length = 0;
   today = '2025-12-07'; await tap('이조원'); if (!(await see()).off) await save();
   await p2.waitForTimeout(300); v = await see();
-  ok('김밥: 그새 마감됐으면 알리고 신청 칸을 거둔다', /받지 않습니다/.test(said.join()) && v.note === null && !v.rows.length && v.old === 4, said.join() + JSON.stringify(v));
+  ok('김밥: 그새 마감됐으면 알리고 신청 칸과 띠를 거둔다', /받지 않습니다/.test(said.join()) && v.note === null && v.jump === null && !v.rows.length && v.old === 4, said.join() + JSON.stringify(v));
 
   // 조장이 아닌 사람 · 새 나감
   reset(); await enter('이조원', '2222');
-  ok('김밥: 조원에게는 신청 칸도 메모도 안 보인다', !(await p2.evaluate(() => document.body.innerText)).includes('예금주') && (await see()).note === null);
+  ok('김밥: 조원에게는 신청 칸도 메모도 안 보인다', !(await p2.evaluate(() => document.body.innerText)).includes('예금주') && (await see()).note === null && (await see()).jump === null);
   ok('김밥: 조원으로 바꿔 조회해도 앞사람의 메모가 남지 않는다', !(await p2.content()).includes('000-0000 (예금주'));
   ok('김밥: 잠긴 표를 읽지 않고, 계좌 안내를 브라우저에 남기지 않는다', !db2.privateReads.length && !(await p2.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes('예금주'), db2.privateReads.join());
   ok('김밥: 화면 오류가 없다', !errs.length, errs.join());

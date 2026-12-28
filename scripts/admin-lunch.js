@@ -9,8 +9,8 @@
 import {
   compareMemberOrder, getLunchAdmin, getMembers, getSessions, getSheetLunch,
   saveLunch, saveLunchNote, saveLunchPeriod, setLunchMode,
-} from './members-data.js?v=143';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=143';
+} from './members-data.js?v=144';
+import { copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=144';
 
 // 온라인 · 오프라인 조는 모여서 먹는 날에만 신청한다. '아직 입력 안 한 조' 로 재촉하지 않는다.
 const OPTIONAL_PLACES = new Set(['온라인', '오프라인']);
@@ -26,7 +26,8 @@ const S = {
   hint: '', bad: false,
   refit: null,             // 기간을 바꾼 뒤 '이미 신청한 사람도 맞출까요?' { people }
   note: null, noteText: '', askNote: null,        // 고치는 메모 id ('new' 면 추가)
-  fix: null, fixDates: new Map(),                 // 고치는 조, 사람마다 받을 날짜
+  fix: null, fixDates: new Map(), fixDirty: false,  // 고치는 조, 사람마다 받을 날짜
+  setup: null,             // 기간 · 메모를 펴 두었는가. null 이면 저절로 (받는 중에는 접는다)
   busy: '', say: '', sayBad: false, sayAt: '',    // 하는 일 · 끝난 뒤 한 줄과 그 자리
 };
 
@@ -57,6 +58,11 @@ async function load(month) {
   S.loading = false;
   render();
 }
+
+// 고치던 글이나 고른 주를 말없이 버리지 않는다.
+const noteDirty = () => S.note !== null
+  && S.noteText.trim() !== (S.note === 'new' ? '' : S.data.notes.find(n => n.id === S.note)?.body || '').trim();
+const mayDrop = (what) => !what || confirm('저장하지 않은 것이 있습니다. 버릴까요?');
 
 function accept(data) {
   S.data = data;
@@ -171,21 +177,45 @@ function render() {
   const m = monthOf();
   root.replaceChildren(h('div', { cls: 'lq-card' },
     S.error ? h('p', { cls: 'lq-say bad', role: 'alert' }, `새로 불러오지 못했습니다: ${S.error}`) : null,
-    m ? [topBox(m), periodBox(m)] : h('p', { cls: 'lq-hint' }, '남은 수업이 없습니다. 시트에 새 기수의 날짜를 넣으면 여기에 나타납니다.'),
-    noteBox(),
+    m ? topBox(m) : h('p', { cls: 'lq-hint' }, '남은 수업이 없습니다. 시트에 새 기수의 날짜를 넣으면 여기에 나타납니다.'),
+    m && setupShut(m) ? setupLine(m) : [m ? periodBox(m) : null, noteBox(m)],
     m ? statusBox(m) : null));
 
   if (key) root.querySelector(`[data-k="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
+const isLive = (m) => S.data.window.open && S.data.window.month === m.month;
+const isOver = (m) => m.close_on < S.data.today;
+
+// 받는 동안 매번 보는 것은 현황이다. 한 번 정해 둔 기간 · 메모는 한 줄로 접는다.
+const setupShut = (m) => (S.setup === null ? isLive(m) || isOver(m) : !S.setup)
+  && !S.dirty && S.note === null && !S.refit;
+
+function setupLine(m) {
+  const n = S.data.notes.length;
+  return h('div', { cls: 'lq-set' },
+    h('p', {}, h('span', {}, h('b', {}, '기간 '), periodText(m.month, m.dates, m.class_dates)),
+      h('span', {}, h('b', {}, '안내 메모 '), n ? `${n}개` : '없음')),
+    h('button', { cls: 'lq-plain', 'data-k': 'setup', 'aria-expanded': 'false', on: () => { S.setup = true; render(); } }, '기간 · 메모 바꾸기'));
+}
+
+// 상태를 한 낱말로. 글을 안 읽어도 받는 중인지 보이게 한다.
+function stateBadge(m) {
+  const [cls, text] = isLive(m) ? ['on', '받는 중'] : isOver(m) ? ['', '마감'] : S.data.mode === 'auto' && m.opens_on ? ['wait', '열릴 예정'] : ['', '안 받음'];
+  return h('span', { cls: `lq-badge ${cls}` }, text);
 }
 
 function statusText(m) {
   const w = S.data.window;
   const until = `${dayText(m.close_on)} 밤에 닫힙니다.`;
   const over = m.close_on < S.data.today;
-  if (w.open && w.month === m.month) return `지금 받는 중입니다. ${until}`;
+  if (w.open && w.month === m.month) return until;
   if (over) return `${dayText(m.close_on)} 밤에 마감했습니다. 아래에서 고칠 수는 있습니다.`;
   if (S.data.mode === 'open') return `지금은 ${monthText(w.month)} 신청을 받는 중입니다.`;
-  if (S.data.mode === 'closed') return '닫혀 있습니다. 조장 화면에 김밥 칸이 안 보입니다.';
+  if (S.data.mode === 'closed') {
+    return '조장 화면에 김밥 칸이 안 보입니다.'
+      + (m.opens_on ? ` '자동' 을 누르면 ${m.opens_on > S.data.today ? `${dayText(m.opens_on)}에` : '바로'} 열리고, ${until}` : '');
+  }
   if (!m.opens_on) return "기수의 첫 달은 저절로 열리지 않습니다. 받으려면 '지금 열기' 를 누르세요.";
   return `${dayText(m.opens_on)}에 저절로 열리고, ${until}`;
 }
@@ -197,10 +227,19 @@ function topBox(m) {
     pressed: { on: v === 'open' ? mode === 'open' && w.month === m.month : mode === v },
     on: () => run('mode', async () => { S.data = await setLunchMode(v, m.month); }),   // 고르던 기간은 그대로 둔다
   }, label);
+  const month = h('select', { id: 'lqMonth', cls: 'lq-pick', 'data-k': 'month', 'aria-label': '볼 달', disabled: !!S.busy },
+    S.data.months.map(x => h('option', { value: x.month }, monthText(x.month))));
+  month.value = m.month;
+  month.addEventListener('change', () => {
+    if (!mayDrop(S.dirty || S.fixDirty)) { month.value = m.month; return; }
+    const next = month.value;
+    Object.assign(S, { fix: null, fixDirty: false, refit: null, say: '', setup: null });
+    run('month', () => load(next));
+  });
   return h('div', { cls: 'lq-top' },
-    h('div', {}, h('h2', {}, `🍙 ${monthText(m.month)} 김밥 신청 받기`), h('p', { role: 'status' }, statusText(m)), say('mode')),
+    h('div', {}, h('h2', {}, '🍙', month, '김밥 신청', stateBadge(m)), h('p', { role: 'status' }, statusText(m)), say('mode')),
     h('div', { cls: 'lq-seg', role: 'group', 'aria-label': '신청 받기' },
-      seg('auto', '자동'), seg('open', '지금 열기'), seg('closed', '닫기')));
+      seg('auto', '자동'), seg('open', '지금 열기'), seg('closed', '받지 않음')));
 }
 
 // 고른 첫 수업의 전날
@@ -213,7 +252,7 @@ function dayBefore(iso) {
 function periodBox(m) {
   const pick = (dates) => {
     if (!dates.length) {
-      S.hint = '한 주 이상은 골라야 합니다. 받지 않으려면 위에서 닫기를 누르세요.'; S.bad = true;
+      S.hint = "한 주 이상은 골라야 합니다. 받지 않으려면 위에서 '받지 않음' 을 누르세요."; S.bad = true;
     } else {
       S.picked = m.class_dates.filter(d => dates.includes(d));
       S.dirty = true; S.hint = ''; S.bad = false;
@@ -227,16 +266,6 @@ function periodBox(m) {
   const auto = dayBefore(S.picked[0]);
   const close = S.close || auto;
 
-  const month = h('select', { id: 'lqMonth', cls: 'lq-pick', 'data-k': 'month', disabled: !!S.busy },
-    S.data.months.map(x => h('option', { value: x.month }, monthText(x.month))));
-  month.value = m.month;
-  month.addEventListener('change', () => {
-    if ((S.dirty || S.fix) && !confirm('저장하지 않은 것이 있습니다. 버리고 달을 바꿀까요?')) { month.value = m.month; return; }
-    const next = month.value;
-    Object.assign(S, { fix: null, refit: null, say: '' });
-    run('month', () => load(next));
-  });
-
   const closeInput = h('input', { type: 'date', id: 'lqClose', 'data-k': 'close', value: close,
     max: S.picked[S.picked.length - 1] });
   closeInput.addEventListener('change', () => {
@@ -246,8 +275,15 @@ function periodBox(m) {
     render();
   });
 
-  return h('section', { cls: 'lq-box' }, h('h3', {}, '신청 기간'),
-    h('div', { cls: 'lq-line' }, h('label', { cls: 'lq-lb', for: 'lqMonth' }, '받을 달'), month,
+  // 받는 중에 편 것이면 다시 접을 수 있다
+  const fold = isLive(m) || isOver(m) ? h('button', { cls: 'att-mini-btn', 'data-k': 'setup', 'aria-expanded': 'true', on: () => {
+    if (!mayDrop(S.dirty || noteDirty())) return;
+    resetPeriod();
+    Object.assign(S, { setup: false, note: null, askNote: null, refit: null });
+    render();
+  } }, '접기') : null;
+  return h('section', { cls: 'lq-box' }, h('h3', { cls: 'lq-h3' }, '신청 기간', fold),
+    h('div', { cls: 'lq-line' }, h('span', { cls: 'lq-lb' }, '한 번에'),
       quick(m.class_dates.length, '한 달 전체'),
       m.class_dates.length > 1 ? quick(1, '첫 1주') : null,
       m.class_dates.length > 2 ? quick(2, '첫 2주') : null),
@@ -279,7 +315,7 @@ function savePeriod(m) {
       return { m: byId.get(r.member_id), dates, same: sameDates(dates, r.dates) };
     }).filter(p => !p.same);
     S.refit = people.length ? { people, month: m.month } : null;
-  }, '저장했습니다.');
+  });
 }
 
 function refitBox() {
@@ -299,7 +335,7 @@ function refitBox() {
       h('button', { cls: 'lq-plain', disabled: !!S.busy, on: () => { S.refit = null; render(); } }, '그대로 두기')));
 }
 
-function noteBox() {
+function noteBox(m) {
   const { notes } = S.data;
   const editor = (id) => {
     const box = h('textarea', { 'aria-label': '메모 내용', 'data-k': 'note-text', placeholder: '예) 계좌 안내, 받는 곳, 알릴 점', maxlength: 1000 });
@@ -314,9 +350,10 @@ function noteBox() {
           run('note', async () => { S.data.notes = await saveLunchNote(id === 'new' ? null : id, body); S.note = null; });
         },
       }, S.busy === 'note' ? '저장 중…' : '메모 저장'),
-      h('button', { cls: 'lq-plain', on: () => { S.note = null; render(); } }, '취소')));
+      h('button', { cls: 'lq-plain', on: () => { if (mayDrop(noteDirty())) { S.note = null; render(); } } }, '취소')));
   };
   const edit = (id, text) => {
+    if (!mayDrop(noteDirty())) return;
     Object.assign(S, { note: id, noteText: text, askNote: null });
     render();
     root.querySelector('.lq-edit textarea')?.focus({ preventScroll: true });
@@ -330,7 +367,7 @@ function noteBox() {
             on: () => run('note', async () => { S.data.notes = await saveLunchNote(n.id, null); S.askNote = null; }) }, '삭제'),
           h('button', { cls: 'lq-plain', on: () => { S.askNote = null; render(); } }, '취소')]
         : [h('button', { cls: 'lq-plain', 'data-k': `note-edit-${n.id}`, on: () => edit(n.id, n.body) }, '수정'),
-          h('button', { cls: 'lq-plain del', 'data-k': `note-del-${n.id}`, on: () => { S.askNote = n.id; S.note = null; render(); } }, '삭제')])))),
+          h('button', { cls: 'lq-plain del', 'data-k': `note-del-${n.id}`, on: () => { if (mayDrop(noteDirty())) { S.askNote = n.id; S.note = null; render(); } } }, '삭제')])))),
     S.note === 'new' ? editor('new') : null,
     !notes.length && S.note !== 'new' ? h('p', { cls: 'lq-hint' }, '적어 둔 메모가 없습니다.') : null,
     S.note === null ? h('button', { cls: 'lq-plain lq-add', 'data-k': 'note-new', on: () => edit('new', '') }, '+ 메모 추가') : null,
@@ -342,6 +379,8 @@ function statusBox(m) {
   const saved = requests();
   const need = list.filter(t => !t.optional);
   const miss = need.filter(t => !t.entered);
+  // 열기 전에는 '아직' 이 아니다 — 재촉하는 빨간 글도, 보낼 문구도 내지 않는다.
+  const began = isLive(m) || isOver(m) || need.some(t => t.entered);
   const everyone = getMembers().filter(x => String(x.team || '').trim());
   const eaters = everyone.map(x => ({ x, dates: datesOf(x._uuid, saved) })).filter(p => p.dates.length);
 
@@ -365,8 +404,8 @@ function statusBox(m) {
       on: () => run('reload', () => load(S.month)) }, S.busy === 'reload' ? '불러오는 중…' : '새로 고침')),
     h('div', { cls: 'lq-nums' },
       h('div', {}, '입력한 조', h('b', {}, `${need.length - miss.length} / ${need.length}`)),
-      h('div', { cls: 'l' }, '신청', h('b', {}, `${eaters.length}명`)),
-      placeRows.map(([place, rows]) => h('div', { cls: 'l' }, place, h('b', {}, String(rows.length))))),
+      h('div', { cls: 'l' }, '신청한 사람', h('b', {}, `${eaters.length}명`))),
+    began ? null : h('p', { cls: 'lq-hint' }, '아직 받기 전입니다. 열리면 조마다 입력했는지가 여기에 나타납니다.'),
     differ.length ? h('p', { cls: 'lq-say bad', role: 'status' },
       `시트의 김밥 탭과 다른 사람이 ${differ.length}명 있습니다 (${differ.slice(0, 5).map(x => `${x.team} ${x.name}`).join(', ')}`
       + `${differ.length > 5 ? ' …' : ''}). 시트를 직접 고쳤거나 김밥 탭의 수식이 달라졌을 때 이렇게 됩니다.`) : null,
@@ -380,14 +419,24 @@ function statusBox(m) {
           h('tr', { cls: 'sum' }, h('td', {}, placeRows.length > 1 ? '합계' : placeRows[0][0]),
             weeks.map(d => h('td', { cls: 'n' }, String(count(eaters.map(p => p.dates), d))))))))) : null,
 
-    miss.length ? h('div', { cls: 'lq-blk' }, h('h4', {}, `아직 입력 안 한 조 ${miss.length}`,
-      h('button', { cls: 'att-mini-btn', 'data-k': 'msg', on: (e) => copyMissing(e.currentTarget, m, miss) }, '조장에게 보낼 문구 복사')),
-      h('div', { cls: 'lq-miss' }, miss.map(t => h('span', {}, t.name)))) : null,
+    began && miss.length ? h('div', { cls: 'lq-blk' }, h('h4', {}, `아직 입력 안 한 조 ${miss.length}`,
+      isLive(m) ? h('button', { cls: 'att-mini-btn', 'data-k': 'msg', on: (e) => copyMissing(e.currentTarget, m, miss) }, '조장에게 보낼 문구 복사') : null),
+      h('p', { cls: 'lq-hint' }, '조를 누르면 대신 입력할 수 있습니다.'),
+      h('div', { cls: 'lq-miss' }, miss.map(t => h('button', { 'data-k': `miss-${t.name}`, disabled: !!S.busy, on: () => openFix(t, true) }, t.name)))) : null,
 
     h('div', { cls: 'lq-blk' }, h('h4', {}, '조별 현황'), say('fix'),
       h('div', { cls: 'lq-tbl' }, h('table', { cls: 'lq-teams' },
         h('thead', {}, h('tr', {}, ['조', '장소', '조장', '신청 / 인원', '상태', ''].map(x => h('th', {}, x)))),
-        h('tbody', {}, list.map(t => teamRows(m, t)))))));
+        h('tbody', {}, list.map(t => teamRows(m, t, began)))))));
+}
+
+/** 조 하나를 편다. 고르던 것이 있으면 먼저 묻는다. */
+function openFix(t, scroll = false) {
+  if (!mayDrop(S.fixDirty)) return;
+  Object.assign(S, { fix: t ? t.name : null, fixDirty: false, say: '',
+    fixDates: new Map((t ? t.people : []).map(p => [p._uuid, datesOf(p._uuid).slice()])) });
+  render();
+  if (scroll) root.querySelector('.lq-open')?.scrollIntoView({ block: 'center' });
 }
 
 async function copyMissing(btn, m, miss) {
@@ -398,29 +447,24 @@ async function copyMissing(btn, m, miss) {
   setTimeout(() => { btn.textContent = '조장에게 보낼 문구 복사'; }, 1500);
 }
 
-function teamRows(m, t) {
+function teamRows(m, t, began) {
   const open = S.fix === t.name;
   const state = t.entered
     ? [h('span', { cls: 'ok' }, t.byAdmin ? '관리자 입력' : '입력함'), h('span', { cls: 'when' }, ` · ${whenText(t.savedAt)}`)]
-    : h('span', { cls: t.optional ? 'opt' : 'no' }, t.optional ? '필요할 때만' : '아직');
-  const row = h('tr', {}, h('td', {}, h('b', {}, t.name)), h('td', {}, t.place), h('td', {}, t.lead),
+    : h('span', { cls: t.optional || !began ? 'opt' : 'no' }, t.optional ? '필요할 때만' : began ? '아직' : '받기 전');
+  const row = h('tr', { cls: open ? 'lq-open' : null }, h('td', {}, h('b', {}, t.name)), h('td', {}, t.place), h('td', {}, t.lead),
     h('td', { cls: 'n' }, `${t.entered || t.on ? t.on : '–'} / ${t.people.length}`), h('td', {}, state),
     h('td', {}, h('button', {
       cls: 'att-mini-btn', 'data-k': `fix-${t.name}`, 'aria-expanded': String(open), disabled: !!S.busy,
-      on: () => {
-        S.fix = open ? null : t.name;
-        S.fixDates = new Map(t.people.map(p => [p._uuid, datesOf(p._uuid).slice()]));
-        S.say = '';
-        render();
-      },
-    }, open ? '닫기' : t.entered ? '고치기' : '대신 입력')));
+      on: () => openFix(open ? null : t),
+    }, open ? '접기' : t.entered ? '고치기' : '대신 입력')));
   return open ? [row, fixRow(m, t)] : row;
 }
 
 function fixRow(m, t) {
-  const set = (uuid, dates) => { S.fixDates.set(uuid, m.class_dates.filter(d => dates.includes(d))); render(); };
+  const set = (uuid, dates) => { S.fixDates.set(uuid, m.class_dates.filter(d => dates.includes(d))); S.fixDirty = true; render(); };
   return h('tr', { cls: 'lq-fix' }, h('td', { colspan: 6 },
-    h('p', { cls: 'lq-hint' }, "'전체' 는 정해 둔 기간입니다. 한 사람만 다른 주로 받을 때는 그 주를 누르세요."),
+    h('p', { cls: 'lq-hint' }, `'전체' 는 ${sameDates(m.dates, m.class_dates) ? '한 달 모두' : m.dates.map(mdText).join(', ')} 입니다. 한 사람만 다른 주로 받을 때는 그 주를 누르세요.`),
     t.people.map((p) => {
       const now = S.fixDates.get(p._uuid) || [];
       const full = sameDates(now, m.dates);
@@ -437,10 +481,10 @@ function fixRow(m, t) {
         on: () => run('fix', async () => {
           const people = t.people.map(p => ({ id: p._uuid, name: p.name, phone: p.phone, dates: S.fixDates.get(p._uuid) || [] }));
           const { missing } = await saveLunch(m.month, people);
-          S.fix = null;
+          S.fix = null; S.fixDirty = false;
           await load(S.month);
           if (missing.length) throw new Error(`시트 명단에 없어 저장하지 못했습니다: ${missing.join(', ')}`);
         }, `${t.name} 조를 저장했습니다.`),
       }, S.busy === 'fix' ? '저장 중…' : '저장'),
-      h('button', { cls: 'lq-plain', disabled: !!S.busy, on: () => { S.fix = null; render(); } }, '취소'))));
+      h('button', { cls: 'lq-plain', disabled: !!S.busy, on: () => openFix(null) }, '취소'))));
 }

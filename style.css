@@ -828,6 +828,7 @@ body.large-text .map-image {
 }
 
 .team-member-item {
+    gap: 6px;
     background: #f8f9fa;
     padding: 10px;
     border-radius: 8px;
@@ -843,6 +844,8 @@ body.large-text .map-image {
 }
 
 .member-role-tag {
+    flex: none;
+    white-space: nowrap;
     font-size: 11px;
     background: #e9ecef;
     padding: 2px 6px;
@@ -1098,7 +1101,7 @@ label.lr-l { cursor: pointer; }
 .lr-l input { flex: none; width: 22px; height: 22px; accent-color: #1B3B6F; }
 .lr-l .attendance-badge { min-width: 22px; height: 22px; }
 .lr-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
-.lr-prev { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #8A5A12; }
+.lr-prev { flex-basis: 100%; font-size: 13px; font-weight: 600; color: #8A5A12; }
 .lr-r {
     display: flex;
     flex-direction: column;
@@ -1111,11 +1114,11 @@ label.lr-l { cursor: pointer; }
 .lr-head .lr-l, .lr-head .lr-r { min-height: 38px; font-size: 13px; font-weight: 700; }
 .lr-head .lr-l { background: #E8EEF8; color: #1B3B6F; }
 .lr-head .lr-r { background: #FFE9BD; color: #7A3E00; }
-.lr-head small { font-size: 12px; }
+.lr-head small { font-size: 13px; }
 .lr-btn {
     width: 92px;
     min-height: 42px;
-    border: 1.5px dashed #C98A2B;
+    border: 1.5px dashed #A8660F;
     border-radius: 21px;
     background: #fff;
     color: #8A5A12;
@@ -1125,7 +1128,33 @@ label.lr-l { cursor: pointer; }
     cursor: pointer;
 }
 .lr-btn[aria-pressed="true"] { border: 1.5px solid #B45309; background: #B45309; color: #fff; }
-.lr-btn:focus-visible, .lr-act:focus-visible { outline: 3px solid #7FA5E8; outline-offset: 2px; }
+.lr-jump {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    margin: 0 0 8px;
+    padding: 12px 14px;
+    border: 1.5px solid #B45309;
+    border-radius: 12px;
+    background: #FFF4DC;
+    color: #7A3E00;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.lr-jump[hidden] { display: none; }
+.lr-jump b, .lr-jump small { display: block; }
+.lr-jump b { font-size: 15px; }
+.lr-jump small { margin-top: 2px; font-size: 13px; font-weight: 600; }
+.lr-jump i { flex: none; padding: 8px 12px; border-radius: 8px; background: #B45309; color: #fff; font-size: 13px; font-style: normal; font-weight: 700; }
+body.dark-mode .lr-jump { background: #3A2E17; border-color: #D9A44A; color: #FCD9A0; }
+/* 김밥을 받는 동안 저장 줄은 두 줄 글 + 단추. 글이 길어져도 단추가 자리를 옮기지 않는다 */
+.with-lunch ~ .attendance-save-bar { flex-wrap: nowrap; }
+.with-lunch ~ .attendance-save-bar .attendance-save-info { min-width: 0; word-break: keep-all; }
+.with-lunch ~ .attendance-save-bar .attendance-save-btn { flex: none; padding: 10px 14px; }
+.lr-btn:focus-visible, .lr-act:focus-visible, .lr-jump:focus-visible { outline: 3px solid #7FA5E8; outline-offset: 2px; }
 .attendance-save-info em { font-style: normal; color: #9A4600; }
 .attendance-save-info { line-height: 1.5; }
 
@@ -1138,6 +1167,7 @@ body.dark-mode .lr-prev { color: #E9BE73; }
 body.dark-mode .lr-r { background: #2E2617; border-color: #8A6A2B; }
 body.dark-mode .lr-head .lr-l { background: #2A3558; color: #DCE6FA; }
 body.dark-mode .lr-head .lr-r { background: #4A3816; color: #FCD9A0; }
+body.dark-mode .lr-btn[aria-pressed="true"] { border-color: #E0A84A; }
 body.dark-mode .lr-btn[aria-pressed="false"] { background: transparent; border-color: #C98A2B; color: #F2CB88; }
 body.dark-mode .attendance-save-info em { color: #FBBF24; }
 
