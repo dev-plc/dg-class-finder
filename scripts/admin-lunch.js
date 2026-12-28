@@ -9,8 +9,9 @@
 import {
   compareMemberOrder, getLunchAdmin, getMembers, getSessions, getSheetLunch,
   saveLunch, saveLunchNote, saveLunchPeriod, setLunchMode,
-} from './members-data.js?v=144';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=144';
+} from './members-data.js?v=145';
+import { h } from './dom.js?v=145';
+import { copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=145';
 
 // 온라인 · 오프라인 조는 모여서 먹는 날에만 신청한다. '아직 입력 안 한 조' 로 재촉하지 않는다.
 const OPTIONAL_PLACES = new Set(['온라인', '오프라인']);
@@ -144,19 +145,6 @@ const lectureOf = (date) => getSessions({ all: true }).find(s => s.date === date
 
 // ---------------------------------------------------------------- 그리기
 
-function h(tag, props = {}, ...kids) {
-  const el = document.createElement(tag);
-  if (tag === 'button') el.type = 'button';
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === 'on') el.addEventListener('click', v);
-    else if (k === 'value') el.value = v;
-    else if (k === 'pressed') el.setAttribute('aria-pressed', !!v.on);
-    else el.setAttribute(k === 'cls' ? 'class' : k, v === true ? '' : v);
-  }
-  el.append(...kids.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false && x !== ''));
-  return el;
-}
 const say = (name) => (S.sayAt === name && S.say
   ? h('p', { cls: `lq-say${S.sayBad ? ' bad' : ''}`, role: 'status' }, S.say) : null);
 

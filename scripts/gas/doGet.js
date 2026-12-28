@@ -1,4 +1,4 @@
-// DGfinder — Google Apps Script 전체 코드 (v37)
+// DGfinder — Google Apps Script 전체 코드 (v38)
 //
 // ===========================================================================
 // ⚠️ 붙여넣는 곳: **dev 계정의 독립 Apps Script 프로젝트**
@@ -36,6 +36,16 @@
 // 두 곳에서 쓰면 어느 쪽이 최신인지 판단할 근거가 사라진다. 그래서 쓰기는
 // 언제나 시트로 모으고, DB 는 비추기만 한다. 어긋나도 다음 밀어넣기가 맞춘다.
 // ---------------------------------------------------------------------------
+//
+// v38 — dev 계정 독립 프로젝트
+//   - **온라인 성도의 현장참석** — action:'onsite'. 온라인 조의 사람이 현장 모임에 온 것을 '현장참석' 탭에 적고,
+//     그 사람의 출석 칸에 O 를 넣고, 출석부(DB) A열에 'O1, C3(현장:26,29강)' 을 쌓는다. 이어서 DB(dg_onsite)에 넣는다.
+//       · 탭이 없으면 만든다. 출석부(DB) 의 강의명 · 날짜 두 줄을 그대로 옮긴다
+//       · 현장조의 조장은 '현장 참석' 만. 사전 배정 · 현장조 바꾸기는 관리자만 (규칙은 docs/RULES.md)
+//       · 앱에서 이름으로 찾아 더한 분은 뒤 4자리를 모르므로 DB 의 고유 번호(uuid)로 온다 — 동명이인이 섞이지 않는다
+//       · 체크하기 전의 출석 값은 '현장참석' 탭 칸의 메모에 적어 둔다. 풀면 그 값으로 되돌린다
+//   - doGet 이 그 탭도 읽어 준다(onsite). 손으로 고친 것이 다음 동기화 때 DB 에 들어간다.
+//   - ⚠️ 앱 v145 보다 **먼저 올려도 된다.** supabase/dg_onsite.sql 이 먼저 있어야 한다.
 //
 // v37 — dev 계정 독립 프로젝트
 //   - **김밥 신청 저장** — action:'lunch'. 조장이 앱에서 출석과 함께 넣은 신청을 DG신청 탭에 적고
@@ -216,7 +226,7 @@
 //    둘이면 하나가 조용히 진다. 메뉴가 필요하면 기존 onOpen 안에서
 //    DG_addMenu(ui) 를 부르게 한다.
 
-var DG_VERSION = 37;
+var DG_VERSION = 38;
 
 var DG_SHEET_ID = "1esF3oBjGq1PPMHae__LZNRgEvlwxVmNW4Ciz-qjM0zE";
 var DG_TAB_ROSTER = "출석부(DB)";
@@ -224,6 +234,7 @@ var DG_TAB_LINKS = "DG링크";
 var DG_TAB_LUNCH = "김밥";
 var DG_TAB_HOMEWORK = "과제제출";
 var DG_TAB_REQUEST = "DG신청";      // 김밥 신청 원본 (v37 부터 앱이 여기에 적는다)
+var DG_TAB_ONSITE = "현장참석";      // 온라인 성도의 현장참석 (v38. 없으면 첫 저장 때 만든다)
 
 // 앱이 쓸 수 있는 상태값. 여기 없는 값은 거부한다.
 //
@@ -887,6 +898,9 @@ function doPost(e) {
     // 김밥 신청 (v37). 잠금은 안에서 잡는다.
     if (body && body.action === 'lunch') return DG_json(DG_lunch_(body));
 
+    // 온라인 성도의 현장참석 (v38). 잠금은 안에서 잡는다.
+    if (body && body.action === 'onsite') return DG_json(DG_onsite_(body));
+
     var tz = Session.getScriptTimeZone();
 
     // ---- 저장할 목록 정리 --------------------------------------------------
@@ -1337,6 +1351,373 @@ function DG_copyRowFormulas_(sheet, head, last, first, n) {
 }
 
 // ===========================================================================
+// 온라인 성도의 현장참석 (v38) — 규칙은 docs/RULES.md '온라인 성도의 현장참석'
+//
+// 적는 곳이 셋이다. 한 번의 저장에서 같이 맞춘다.
+//   · '현장참석' 탭 — 원본. 사람마다 한 줄, 날짜마다 'C3'(왔음) · 'C3 예정'(사전 배정)
+//   · 출석부(DB) 의 그 사람 출석 칸 — '현장 참석' 이면 O. 과제 · 돌봄 같은 표기는 덮지 않는다
+//   · 출석부(DB) A열 메모 — 'O1, C3(현장:26,29강)'. 이 꼴로 적힌 부분만 바꾼다
+// Team 칸은 바꾸지 않는다 (예전에는 온 주마다 손으로 바꿨다가 되돌렸다).
+// ===========================================================================
+
+var DG_ONSITE_HEAD = ['ID', 'Team', '현장조', '횟수'];
+var DG_ONSITE_PREV = '누르기 전 출석: ';       // 칸 메모. 체크를 풀 때 이 값으로 되돌린다
+var DG_ONSITE_FRESH = '현장조 새로 정함';      // 칸 메모. 조장이 더하면서 처음 정해진 현장조다
+
+function DG_isOnline_(location) {
+  return String(location == null ? '' : location).trim() === '온라인';
+}
+
+/** body = { action:'onsite', session, people:[{ name, phone | uuid, state?: 'came'|'planned'|'', onsite? }], by, token } */
+function DG_onsite_(body) {
+  var fail = function (message, code) {
+    return { success: false, version: DG_VERSION, code: code || 'onsite', message: message };
+  };
+  var tz = Session.getScriptTimeZone(), today = DG_todayISO(tz);
+  var list = body.people, wanted = String(body.session || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(wanted)) return fail('어느 주차인지 알 수 없습니다.');
+  if (Object.prototype.toString.call(list) !== '[object Array]' || !list.length) return fail('저장할 대상이 없습니다.');
+  if (list.length > DG_MAX_BATCH) return fail('한 번에 저장할 수 있는 인원을 넘었습니다 (' + DG_MAX_BATCH + '명).');
+
+  // 안 준 것(null)과 비운 것('')은 다르다: state 를 안 주면 그 주 기록을, onsite 를 안 주면 현장조를 건드리지 않는다.
+  var asks = [];
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i] || {};
+    var ask = { i: i, name: String(p.name == null ? '' : p.name), uuid: String(p.uuid || ''),
+                id: DG_normalizeId_(p.name) + String(p.phone == null ? '' : p.phone).replace(/[^0-9]/g, ''),
+                state: p.state == null ? null : String(p.state), onsite: p.onsite == null ? null : String(p.onsite).trim() };
+    if (!DG_normalizeId_(ask.name)) return fail('이름이 없는 항목이 있습니다.');
+    if ([null, 'came', 'planned', ''].indexOf(ask.state) === -1) return fail('모르는 상태입니다.');
+    asks.push(ask);
+  }
+
+  if (!DG_prop('DG_SUPABASE_URL') || !DG_prop('DG_SUPABASE_SERVICE_KEY')) {
+    return fail('스크립트 속성 DG_SUPABASE_URL / DG_SUPABASE_SERVICE_KEY 가 없습니다.');
+  }
+  var cohort = DG_currentCohort();
+  if (!cohort) return fail("출석부(DB) A1 에 'DG-2026' 같은 기수 표식이 없어 저장하지 않았습니다.", 'no-cohort');
+
+  // 관리자로 로그인한 브라우저에서 조장 화면을 쓴 것(by 가 있다)은 조장이 적은 것이다 — 조장의 규칙대로 한다.
+  var isAdmin = body.token && !body.by ? DG_isAdmin_(body.token) : false;
+  if (!isAdmin && asks.some(function (a) { return a.onsite !== null || (a.state !== 'came' && a.state !== ''); })) {
+    return fail('현장조와 사전 배정은 관리자만 정할 수 있습니다.');
+  }
+  var wants = function (state) { return asks.some(function (a) { return a.state === state; }); };
+  if (wanted > today && wants('came')) return fail('아직 안 지난 주차에는 현장 참석을 저장할 수 없습니다.');
+  if (wanted < today && wants('planned')) return fail('지난 주차에는 사전 배정을 할 수 없습니다.');
+
+  // 출석 저장과 같은 잠금이다 — 같은 출석 칸을 쓴다.
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return fail('다른 저장이 진행 중입니다. 잠시 후 다시 시도해 주세요.');
+  try {
+    var ss = SpreadsheetApp.openById(DG_SHEET_ID);
+    var roster = ss.getSheetByName(DG_TAB_ROSTER);
+    if (!roster) return fail("'" + DG_TAB_ROSTER + "' 시트를 찾을 수 없습니다.");
+    var values = roster.getDataRange().getValues();
+    var headIdx = DG_findHeaderRow(values);
+    if (headIdx === -1) return fail("'id' 열을 찾을 수 없습니다.");
+    var head = DG_lowerRow_(values[headIdx]);
+    var col = { id: head.indexOf('id'), team: head.indexOf('team'), loc: head.indexOf('location'), note: head.indexOf('.note') };
+    if (col.team === -1 || col.loc === -1) return fail("시트에서 'team' · 'location' 열을 찾지 못했습니다.");
+    var text = function (r, c) { return String(values[r][c] == null ? '' : values[r][c]).trim(); };
+    var rowOf = {}, twice = {}, places = {};              // places: 갈 수 있는 현장조 (온라인이 아닌 조)
+    for (var r = headIdx + 1; r < values.length; r++) {
+      var rid = DG_normalizeId_(values[r][col.id]);
+      if (!rid) continue;
+      if (rowOf[rid] !== undefined) twice[rid] = true;
+      rowOf[rid] = r;
+      if (text(r, col.team) && !DG_isOnline_(text(r, col.loc))) places[text(r, col.team)] = true;
+    }
+
+    var sessions = DG_buildSessions(values[headIdx], tz);
+    var target = sessions.filter(function (s) { return s.date === wanted; })[0];
+    if (!target) return fail('시트에 없는 회차입니다: ' + wanted);
+
+    var myTeam = '';
+    if (!isAdmin) {
+      var deny = DG_denyNotTutor_(values, headIdx, rowOf, body.by, [], '현장참석을');
+      if (deny) return fail(deny, 'not-tutor');
+      var mine = rowOf[DG_normalizeId_(body.by.name) + String(body.by.phone).replace(/[^0-9]/g, '')];
+      if (DG_isOnline_(text(mine, col.loc))) return fail('현장참석은 현장조의 조장이 저장합니다.', 'not-tutor');
+      myTeam = text(mine, col.team);
+    }
+
+    // ---- 누구인가 — DB 의 고유 번호와 시트의 줄을 잇는다. 어느 한쪽에라도 없으면 쓰지 않고 알린다.
+    var uuids = DG_memberUuidMap(DG_prop('DG_SUPABASE_URL'), DG_prop('DG_SUPABASE_SERVICE_KEY'), cohort);
+    var uuidOf = {}, idOf = {};
+    Object.keys(uuids).forEach(function (k) { var id = DG_normalizeId_(k); uuidOf[id] = uuids[k]; idOf[uuids[k]] = id; });
+    var missing = [], jobs = [], seen = {};
+    for (var a = 0; a < asks.length; a++) {
+      var id = asks[a].uuid ? idOf[asks[a].uuid] : asks[a].id;
+      if (!id || rowOf[id] === undefined || !uuidOf[id]) { missing.push(asks[a].name); continue; }
+      if (twice[id]) return fail('출석부(DB) 에 같은 ID 가 두 줄 있어 저장하지 않았습니다. 관리자에게 알려 주세요.');
+      if (seen[id]) return fail('같은 분이 두 번 들어 있습니다.');
+      seen[id] = true;
+      if (asks[a].onsite && !places[asks[a].onsite]) return fail('명단에 없는 현장조입니다: ' + asks[a].onsite);
+      jobs.push({ ask: asks[a], id: id, uuid: uuidOf[id], row: rowOf[id] });
+    }
+
+    var tab = DG_openOnsite_(ss, tz, places);
+    if (tab && tab.reason) return fail("'" + DG_TAB_ONSITE + "' 탭의 머리글(ID · 현장조 · 날짜)을 읽지 못했습니다. 관리자에게 알려 주세요.");
+    var homeOf = function (id) { return tab && tab.people[id] ? tab.people[id].home : ''; };
+    for (var j = 0; j < jobs.length; j++) {
+      if (!isAdmin && !DG_isOnline_(text(jobs[j].row, col.loc)) && homeOf(jobs[j].id) !== myTeam) return fail('온라인 조의 분만 더할 수 있습니다.');
+      if (isAdmin && jobs[j].ask.state && !(jobs[j].ask.onsite === null ? homeOf(jobs[j].id) : jobs[j].ask.onsite)) return fail('현장조를 먼저 정해 주세요.');
+    }
+    if (!jobs.length) return { success: true, version: DG_VERSION, session: wanted, saved: 0, missing: missing, people: [] };
+
+    // ---- 여기부터 쓴다 --------------------------------------------------------
+    if (!tab) {
+      DG_makeOnsiteTab_(ss, roster, headIdx, sessions);
+      tab = DG_openOnsite_(ss, tz, places);
+    }
+    if (!tab.colOf[wanted]) {
+      DG_addOnsiteDate_(tab.sheet, roster, headIdx, target.col);          // 기수 중간에 날짜가 바뀌었거나 늘었다
+      tab = DG_openOnsite_(ss, tz, places);
+      if (!tab.colOf[wanted]) return fail("'" + DG_TAB_ONSITE + "' 탭에 " + DG_mdText_(wanted) + " 열이 없습니다. 출석부(DB) 와 날짜를 맞춰 주세요.");
+    }
+    var labels = DG_readSessionLabels(values, headIdx, sessions).map;
+
+    var people = [], push = [];
+    jobs.forEach(function (job) {
+      var done = DG_onsiteOne_(tab, roster, job, { values: values, col: col, target: target, wanted: wanted, today: today,
+                                                   myTeam: myTeam, labels: labels, team: text(job.row, col.team) });
+      if (done.push) push.push(done.push);
+      people.push(done.reply);
+    });
+    SpreadsheetApp.flush();
+
+    // 시트에는 적혔다. DB 가 안 되면 한 번 더 누르게 한다 — 시트는 이미 같으므로 두 번 적히지 않는다.
+    try {
+      if (push.length) DG_dbCall_('post', 'rpc/dg_onsite_apply', { p_cohort: cohort, p_session: wanted, p_people: push });
+    } catch (dbErr) {
+      var why = String(dbErr.message || dbErr);
+      Logger.log('현장참석 DB 저장 실패: ' + why);
+      return fail(/\.sql/.test(why) ? why : '시트에는 적혔는데 앱 기록에 넣지 못했습니다. 저장을 한 번 더 눌러 주세요.', 'onsite-db');
+    }
+    return { success: true, version: DG_VERSION, session: wanted, saved: push.length, missing: missing, people: people };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 한 사람. 탭의 줄 · 출석 칸 · A열 메모를 맞추고, 앱에 줄 답(reply)과 DB 에 보낼 것(push)을 돌려준다. */
+function DG_onsiteOne_(tab, roster, job, x) {
+  var ask = job.ask, me = tab.people[job.id] || { row: -1, home: '', records: {}, notes: {}, raw: {} };
+  var rec = {}, before = me.records, home = me.home;
+  Object.keys(before).forEach(function (d) { rec[d] = { team: before[d].team, state: before[d].state }; });
+  var was = rec[x.wanted];
+
+  // 조장: 그 주에 다른 조에서 이미 체크한 분은 건드리지 않는다.
+  if (x.myTeam && was && was.team !== x.myTeam && (was.state === 'came' || ask.state === '')) {
+    return { reply: { i: ask.i, taken: was.team } };
+  }
+
+  if (ask.onsite !== null) {
+    // 안 지난 주의 기록은 새 현장조를 따라간다. 지난 주의 기록은 그때 간 조로 남는다.
+    if (ask.onsite) Object.keys(rec).forEach(function (d) { if (d >= x.today && rec[d].team === home) rec[d].team = ask.onsite; });
+    home = ask.onsite;
+  }
+
+  var raw = x.values[job.row][x.target.col];
+  var status = raw instanceof Date ? Utilities.formatDate(raw, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(raw == null ? '' : raw).trim();
+  var first = status, kept = false, note = me.notes[x.wanted] || '';
+  if (ask.state !== null) {
+    var m = note.match(/누르기 전 출석: (빈칸|O|X)/), prev = m ? (m[1] === '빈칸' ? '' : m[1]) : null;
+    var fresh = note.indexOf(DG_ONSITE_FRESH) !== -1;
+    if (ask.state === 'came') {
+      if (DG_ALLOWED_STATUS.indexOf(status.toUpperCase()) !== -1) {
+        if (!was || was.state !== 'came') prev = status.toUpperCase();
+        status = 'O';
+      } else kept = true;
+      if (!home) { home = x.myTeam; fresh = true; }
+    } else {
+      // 누르기 전 값으로. 그새 누가 다른 값으로 고쳤으면 건드리지 않는다.
+      if (was && was.state === 'came' && prev !== null && status.toUpperCase() === 'O') status = prev;
+      var others = Object.keys(rec).some(function (d) { return d !== x.wanted; });
+      if (!ask.state && fresh && ask.onsite === null && !others) home = '';
+      prev = null; fresh = false;
+    }
+    if (ask.state) rec[x.wanted] = { team: x.myTeam || home, state: ask.state };
+    else delete rec[x.wanted];
+    note = [prev === null ? '' : DG_ONSITE_PREV + (prev || '빈칸'), fresh ? DG_ONSITE_FRESH : ''].filter(String).join('\n');
+  }
+
+  // ---- 탭 -----------------------------------------------------------------
+  var sheet = tab.sheet, row = me.row;
+  if (row === -1 && (home || Object.keys(rec).length)) {
+    row = ++tab.last;                                     // 0 부터 센 줄
+    if (row >= sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+    var n = row + 1, from = DG_columnName_(tab.firstDate + 1);
+    // ID 는 명단에 적힌 그대로 적는다
+    sheet.getRange(n, tab.col.id + 1).setValue(String(x.values[job.row][x.col.id]));
+    if (tab.col.count !== -1) {
+      sheet.getRange(n, tab.col.count + 1).setFormula('=IF($A' + n + '="","",COUNTA(' + from + n + ':' + n + ')-COUNTIF(' + from + n + ':' + n + ',"*예정"))');
+    }
+  }
+  if (row !== -1) {
+    if (tab.col.team !== -1 && me.team !== x.team) sheet.getRange(row + 1, tab.col.team + 1).setValue(x.team);
+    if (home !== me.home) sheet.getRange(row + 1, tab.col.home + 1).setValue(home);
+    Object.keys(tab.colOf).forEach(function (d) {
+      var had = before[d], now = rec[d];
+      if ((had ? had.team + had.state : '') !== (now ? now.team + now.state : '')) {
+        sheet.getRange(row + 1, tab.colOf[d]).setValue(now ? now.team + (now.state === 'planned' ? ' 예정' : '') : '');
+      }
+    });
+    if (note !== (me.notes[x.wanted] || '')) sheet.getRange(row + 1, tab.colOf[x.wanted]).setNote(note);
+  }
+
+  // ---- 출석부(DB) -----------------------------------------------------------
+  if (status !== first) roster.getRange(job.row + 1, x.target.col + 1).setValue(status);
+  if (x.col.note !== -1) {
+    var old = String(x.values[job.row][x.col.note] == null ? '' : x.values[job.row][x.col.note]);
+    var memo = DG_onsiteMemo_(old, x.team, before, rec, x.labels);
+    var cell = memo === old ? null : roster.getRange(job.row + 1, x.col.note + 1);
+    if (cell && !cell.getFormula()) cell.setValue(memo);
+  }
+
+  var now = rec[x.wanted];
+  return {
+    reply: { i: ask.i, phone: (job.id.match(/\d{4}$/) || [''])[0], onsite: home, state: now ? now.state : '', team: now ? now.team : '', status: status, kept: kept },
+    push: { id: job.uuid, onsite_team: home, status: ask.state === null ? null : status,
+            records: Object.keys(rec).sort().map(function (d) { return { session_date: d, onsite_team: rec[d].team, state: rec[d].state }; }) }
+  };
+}
+
+/**
+ * A열 메모. 'O1, C3(현장:26,29강)' 꼴로 적힌 부분만 바꾸고 다른 글은 그대로 둔다.
+ * 탭에 없는 강의가 손으로 적혀 있으면(예전 방식) 그 번호도 남긴다. 강의명이 'N강' 이 아닌 주는 날짜로 적는다.
+ */
+function DG_onsiteMemo_(old, team, before, after, labels) {
+  var word = function (d) { return (String(labels[d] || '').match(/^(\d+(?:-\d+)?)강$/) || [])[1] || DG_mdText_(d); };
+  var came = function (rec) {
+    return Object.keys(rec).filter(function (d) { return rec[d].state === 'came'; }).sort()
+      .map(function (d) { return { team: rec[d].team, word: word(d) }; });
+  };
+  var gone = {}, by = {}, order = [];
+  came(before).forEach(function (v) { gone[v.team + '|' + v.word] = true; });
+  var put = function (t, w) {
+    if (!by[t]) { by[t] = []; order.push(t); }
+    if (by[t].indexOf(w) === -1) by[t].push(w);
+  };
+
+  var one = '[^\\s,()]+\\(\\s*현장\\s*:[^()]*\\)';            // '(현장 : 26, 29강)' 처럼 띄어 쓴 것도
+  var hit = old.match(new RegExp('(?:' + String(team).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*,\\s*)?' + one + '(?:\\s*,\\s*' + one + ')*'));
+  if (hit) {
+    (hit[0].match(new RegExp(one, 'g')) || []).forEach(function (g) {
+      var t = g.slice(0, g.indexOf('('));
+      g.slice(g.indexOf(':') + 1, -1).split(/[,\s]+/).forEach(function (w) {
+        w = w.replace(/강$/, '');
+        if (w && !gone[t + '|' + w]) put(t, w);
+      });
+    });
+  }
+  came(after).forEach(function (v) { put(v.team, v.word); });
+
+  var line = order.map(function (t) {
+    var num = by[t].filter(function (w) { return w.indexOf('/') === -1; }).sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10); });
+    var day = by[t].filter(function (w) { return w.indexOf('/') !== -1; });
+    return t + '(현장:' + (num.length ? [num.join(',') + '강'] : []).concat(day).join(',') + ')';
+  }).join(', ');
+  if (line) line = (team ? team + ', ' : '') + line;
+
+  if (!hit) return !line ? old : old.trim() ? old + '\n' + line : line;
+  var head = old.slice(0, hit.index), tail = old.slice(hit.index + hit[0].length);
+  if (!line) {                                            // 다 풀었다 — 비는 줄도 같이 없앤다
+    if (/\n$/.test(head)) head = head.slice(0, -1);
+    else if (!head) tail = tail.replace(/^\n/, '');
+  }
+  return head + line + tail;
+}
+
+/**
+ * '현장참석' 탭을 읽는다. 탭이 없으면 null, 머리글을 못 읽으면 { reason }.
+ * places 에 없는 조 이름은 버리지 않고 unknown 에 센다 (손으로 잘못 적은 것 — 동기화가 알린다).
+ * people[id] = { row(0부터), team, home, records:{ 날짜:{ team, state } }, notes:{ 날짜: 글 } } · colOf[날짜] = 열(1부터)
+ */
+function DG_openOnsite_(ss, tz, places) {
+  var sheet = ss.getSheetByName(DG_TAB_ONSITE);
+  if (!sheet) return null;
+  var range = sheet.getDataRange(), rows = range.getValues(), head = DG_findHeaderRow(rows);
+  var names = head === -1 ? [] : DG_lowerRow_(rows[head]);
+  var col = { id: names.indexOf('id'), team: names.indexOf('team'), home: names.indexOf('현장조'), count: names.indexOf('횟수') };
+  if (col.id === -1 || col.home === -1) return { sheet: sheet, reason: 'no-header' };
+  var days = DG_buildSessions(rows[head], tz, { lenient: true });
+  if (!days.length) return { sheet: sheet, reason: 'no-dates' };
+
+  var notes = range.getNotes(), colOf = {}, people = {}, last = head, unknown = 0;
+  days.forEach(function (d) { colOf[d.date] = d.col + 1; });
+  var squash = function (t) { return String(t).replace(/\s/g, '').toUpperCase(); };
+  var real = {};
+  Object.keys(places).forEach(function (t) { real[squash(t)] = t; });
+  for (var r = head + 1; r < rows.length; r++) {
+    var id = DG_normalizeId_(rows[r][col.id]);
+    if (!id) continue;
+    last = r;
+    var home = String(rows[r][col.home] == null ? '' : rows[r][col.home]).trim(), one = { row: r, home: real[squash(home)] || '', records: {}, notes: {} };
+    if (home && !one.home) unknown++;
+    one.team = col.team === -1 ? '' : String(rows[r][col.team]).trim();
+    days.forEach(function (d) {
+      var v = String(rows[r][d.col] == null ? '' : rows[r][d.col]).trim(), planned = /예정$/.test(v), t = real[squash(v.replace(/예정$/, ''))];
+      if (notes[r][d.col]) one.notes[d.date] = String(notes[r][d.col]);
+      if (v && !t) unknown++;
+      if (t) one.records[d.date] = { team: t, state: planned ? 'planned' : 'came' };
+    });
+    people[id] = one;
+  }
+  return { sheet: sheet, col: col, firstDate: days[0].col, colOf: colOf, people: people, last: last, unknown: unknown,
+           dates: days.map(function (d) { return d.date; }) };
+}
+
+/**
+ * 탭을 만든다: 1행 강의명 · 2행 머리글과 날짜 (출석부(DB) 의 두 줄을 그대로).
+ * ⚠️ dgArchive.gs 의 dgaMakeOnsite_ 와 **같은 모양**이어야 한다 (새 기수 시작이 거기서 만든다. verify-gas-archive 가 견준다).
+ */
+function DG_makeOnsiteTab_(ss, roster, headIdx, sessions) {
+  var sheet = ss.insertSheet(DG_TAB_ONSITE, ss.getSheets().length);
+  var k = DG_ONSITE_HEAD.length, first = sessions[0].col, n = sessions[sessions.length - 1].col - first + 1;
+  var short = k + n - sheet.getMaxColumns();
+  if (short > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), short);
+  sheet.getRange(1, 1, sheet.getMaxRows(), k + n).setNumberFormat('@');   // '1-2' 같은 조 이름이 날짜로 바뀌지 않게
+  sheet.getRange(1, k, sheet.getMaxRows(), 1).setNumberFormat('0');       // 횟수는 수식이다 (글자 칸이면 수식이 글로 남는다)
+  DG_copyOnsiteDates_(sheet, roster, headIdx, first, n, k + 1);
+  sheet.getRange(2, 1, 1, k).setValues([DG_ONSITE_HEAD]).setFontWeight('bold');
+  sheet.setFrozenRows(2);
+  sheet.setFrozenColumns(k);
+}
+
+function DG_addOnsiteDate_(sheet, roster, headIdx, col) {
+  var at = sheet.getLastColumn() + 1;
+  if (at > sheet.getMaxColumns()) sheet.insertColumnsAfter(sheet.getMaxColumns(), 1);
+  DG_copyOnsiteDates_(sheet, roster, headIdx, col, 1, at);
+  sheet.getRange(3, at, sheet.getMaxRows() - 2, 1).setNumberFormat('@');
+}
+
+// 강의명 · 날짜 두 줄. 서식까지 옮긴 뒤(날짜 칸이 숫자로 보이지 않게) 값으로 굳힌다 (수식이면 딴 칸을 가리킨다).
+function DG_copyOnsiteDates_(sheet, roster, headIdx, first, n, at) {
+  var rows = headIdx ? 2 : 1;                             // 강의명 줄이 없는 시트면 날짜 줄만
+  var from = roster.getRange(headIdx + 2 - rows, first + 1, rows, n), to = sheet.getRange(3 - rows, at, rows, n);
+  from.copyTo(to, SpreadsheetApp.CopyPasteType.PASTE_NORMAL, false);
+  from.copyTo(to, SpreadsheetApp.CopyPasteType.PASTE_VALUES, false);
+}
+
+function DG_columnName_(n) {
+  var s = '';
+  for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
+  return s;
+}
+
+/** 동기화에 줄 것. 탭이 없으면 reason 만 — 동기화는 그때 DB 를 건드리지 않는다. */
+function DG_readOnsite_(ss, tz, places) {
+  var tab = DG_openOnsite_(ss, tz, places);
+  if (!tab) return { reason: 'no-sheet' };
+  if (tab.reason) return { reason: tab.reason };
+  var byId = {};
+  Object.keys(tab.people).forEach(function (id) { byId[id] = { team: tab.people[id].home, records: tab.people[id].records }; });
+  return { byId: byId, dates: tab.dates, unknown: tab.unknown };
+}
+
+// ===========================================================================
 // 기수 마무리 백업 (v36) — 시트의 탭을 줄 그대로 DB 에 담는다
 //
 // 새 기수에도 같은 시트를 쓰므로 이번 기수의 내용을 비워야 한다. 비우기 전에 여기로 담는다.
@@ -1345,7 +1726,8 @@ function DG_copyRowFormulas_(sheet, head, last, first, n) {
 
 // 담을 탭. 시트에 붙은 dgArchive.gs 의 DGA_KEEP_TABS · DGA_WEEK_TAB 과 **같아야 한다**
 // (그쪽이 보관용에 넣는 탭과 여기서 담는 탭이 어긋나면 비우기가 멈춘다. verify-gas-archive 가 견준다).
-var DG_ARCHIVE_TABS = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크'];
+var DG_ARCHIVE_TABS = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크', '현장참석'];
+var DG_ARCHIVE_OPTIONAL = ['현장참석'];           // 없어도 되는 탭 (한 번도 안 썼으면 아직 없다)
 var DG_ARCHIVE_WEEK_TAB = /^(?:출석부|결석자)\((\d+(?:-\d+)?강)\)$/;
 var DG_ARCHIVE_STAMP_KEY = 'dg_archive_stamp';   // 문서 메타데이터 열쇠. dgArchive.gs 의 DGA_STAMP_KEY 와 같다
 var DG_ARCHIVE_CHUNK = 500;                      // 한 번에 보내는 줄 수
@@ -1366,7 +1748,7 @@ function DG_archive_(body) {
   var tabs = all.filter(function (n) { return DG_ARCHIVE_TABS.indexOf(n) !== -1 || DG_ARCHIVE_WEEK_TAB.test(n); });
 
   if (body.step === 'start') {
-    var absent = DG_ARCHIVE_TABS.filter(function (n) { return all.indexOf(n) === -1; });
+    var absent = DG_ARCHIVE_TABS.filter(function (n) { return all.indexOf(n) === -1 && DG_ARCHIVE_OPTIONAL.indexOf(n) === -1; });
     if (absent.length) return fail("시트에 '" + absent.join("' · '") + "' 탭이 없습니다. 탭 이름을 확인하세요.");
     var made = DG_dbCall_('post', 'dg_archive_runs', { cohort_id: cohort }, 'return=representation');
     return { success: true, version: DG_VERSION, run: made[0].id, cohort: cohort, tabs: tabs,
@@ -1482,7 +1864,7 @@ function DG_archiveStamp_(ss, value) {
   else ss.addDeveloperMetadata(DG_ARCHIVE_STAMP_KEY, value, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT);
 }
 
-// DB 에 묻고 답을 받는다. 200 대가 아니면 던진다. 백업(v36)과 김밥 신청(v37)이 쓴다.
+// DB 에 묻고 답을 받는다. 200 대가 아니면 던진다. 백업(v36) · 김밥 신청(v37) · 현장참석(v38)이 쓴다.
 function DG_dbCall_(method, path, payload, prefer) {
   var key = DG_prop('DG_SUPABASE_SERVICE_KEY');
   var headers = { apikey: key, Authorization: 'Bearer ' + key };
@@ -1492,7 +1874,8 @@ function DG_dbCall_(method, path, payload, prefer) {
   var res = UrlFetchApp.fetch(DG_prop('DG_SUPABASE_URL') + '/rest/v1/' + path, opts);
   var code = res.getResponseCode(), text = res.getContentText();
   if (code === 404) {
-    var sql = /dg_lunch/.test(path) ? ['김밥 신청 표가', 'dg_lunch_request.sql'] : ['백업 표가', 'dg_archive.sql'];
+    var sql = /dg_lunch/.test(path) ? ['김밥 신청 표가', 'dg_lunch_request.sql']
+            : /dg_onsite/.test(path) ? ['현장참석 표가', 'dg_onsite.sql'] : ['백업 표가', 'dg_archive.sql'];
     throw new Error(sql[0] + ' 없습니다. supabase/' + sql[1] + ' 을 Supabase SQL Editor 에서 한 번 실행하세요.');
   }
   if (code < 200 || code >= 300) throw new Error('Supabase ' + code + ': ' + text.slice(0, 200));
@@ -2135,6 +2518,10 @@ function doGet(e) {
       jsonData.push(obj);
     }
 
+    // 갈 수 있는 현장조 = 온라인이 아닌 조. '현장참석' 탭에 손으로 적은 조 이름을 이것과 견준다.
+    var places = {};
+    jsonData.forEach(function (m) { if (m.team && !DG_isOnline_(m.location)) places[m.team] = true; });
+
     return DG_json({
       success: true,
       version: DG_VERSION,
@@ -2157,6 +2544,8 @@ function doGet(e) {
       // 김밥을 못 읽었으면 왜인지 — 'no-sheet' · 'no-header' · 'no-dates' (v31).
       // 동기화가 이것을 그대로 로그와 관리자 화면에 옮긴다.
       lunchReason: lunchInfo.reason || '',
+      // 온라인 성도의 현장참석 (v38). { byId:{ id:{ team, records:{ 날짜:{ team, state } } } }, dates, unknown } 또는 { reason }
+      onsite: DG_readOnsite_(ss, tz, places),
       // 과제 제출 목록. 인원마다 넣지 않고 따로 둔다 (대부분 몇 건 없다).
       homework: DG_readHomework(ss, tz),
       // 옛 동기화 스크립트 호환

@@ -1150,10 +1150,10 @@ label.lr-l { cursor: pointer; }
 .lr-jump small { margin-top: 2px; font-size: 13px; font-weight: 600; }
 .lr-jump i { flex: none; padding: 8px 12px; border-radius: 8px; background: #B45309; color: #fff; font-size: 13px; font-style: normal; font-weight: 700; }
 body.dark-mode .lr-jump { background: #3A2E17; border-color: #D9A44A; color: #FCD9A0; }
-/* 김밥을 받는 동안 저장 줄은 두 줄 글 + 단추. 글이 길어져도 단추가 자리를 옮기지 않는다 */
-.with-lunch ~ .attendance-save-bar { flex-wrap: nowrap; }
-.with-lunch ~ .attendance-save-bar .attendance-save-info { min-width: 0; word-break: keep-all; }
-.with-lunch ~ .attendance-save-bar .attendance-save-btn { flex: none; padding: 10px 14px; }
+/* 김밥 · 온라인에서 오신 분을 함께 저장할 때 저장 줄은 여러 줄 글 + 단추. 글이 길어져도 단추가 자리를 옮기지 않는다 */
+.attendance-save-bar.lines { flex-wrap: nowrap; }
+.attendance-save-bar.lines .attendance-save-info { min-width: 0; word-break: keep-all; }
+.attendance-save-bar.lines .attendance-save-btn { flex: none; padding: 10px 14px; }
 .lr-btn:focus-visible, .lr-act:focus-visible, .lr-jump:focus-visible { outline: 3px solid #7FA5E8; outline-offset: 2px; }
 .attendance-save-info em { font-style: normal; color: #9A4600; }
 .attendance-save-info { line-height: 1.5; }
@@ -1170,6 +1170,134 @@ body.dark-mode .lr-head .lr-r { background: #4A3816; color: #FCD9A0; }
 body.dark-mode .lr-btn[aria-pressed="true"] { border-color: #E0A84A; }
 body.dark-mode .lr-btn[aria-pressed="false"] { background: transparent; border-color: #C98A2B; color: #F2CB88; }
 body.dark-mode .attendance-save-info em { color: #FBBF24; }
+
+/* ============================================================
+   온라인에서 오신 분 — 조원 명단과 다른 칸으로. 김밥(노랑)과도 다른 초록
+   ============================================================ */
+.ob-box {
+    margin-top: 12px;
+    border: 1.5px solid #7DBDA3;
+    border-radius: 12px;
+    background: #F6FBF8;
+    overflow: hidden;
+    word-break: keep-all;
+}
+.ob-box[hidden] { display: none; }
+.ob-box.empty { border: 0; background: none; overflow: visible; }
+.ob-head:empty { display: none; }
+.ob-head { padding: 10px 12px; background: #DFF1E8; color: #14513B; font-size: 13px; line-height: 1.5; }
+.ob-head > b { display: block; font-size: 15px; }
+.ob-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 54px;
+    padding: 8px 12px;
+    border-top: 1px solid #CFE5DA;
+}
+label.ob-row { cursor: pointer; }
+.ob-check { flex: none; width: 22px; height: 22px; accent-color: #047857; }
+.ob-dash { flex: none; width: 22px; text-align: center; color: #5B6472; }
+.ob-name { flex: 1 1 auto; min-width: 0; font-size: 15px; }
+.ob-name small, .ob-hit small { display: block; margin-top: 2px; font-size: 13px; color: #4B5563; }
+.ob-tag {
+    flex: none;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: #E1E6EF;
+    color: #2F3E57;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.member-name .ob-tag { margin-left: 4px; }
+.ob-tag.plan { background: #1D4ED8; color: #fff; }
+.ob-act {
+    flex: none;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid #6B7A90;
+    border-radius: 8px;
+    background: var(--white);
+    color: var(--text-dark);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.ob-add {
+    display: block;
+    width: calc(100% - 24px);
+    min-height: 46px;
+    margin: 10px 12px 12px;
+    border: 1.5px dashed #2F7D5F;
+    border-radius: 10px;
+    background: var(--white);
+    color: #14513B;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.ob-box.empty .ob-add { width: 100%; margin: 0; }
+.ob-find { padding: 10px 12px 12px; border-top: 1px solid #CFE5DA; }
+.ob-find label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 700; color: #14513B; }
+.ob-find > div:first-of-type { display: flex; gap: 8px; }
+.ob-find input {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1.5px solid #2F7D5F;
+    border-radius: 10px;
+    background: var(--white);
+    color: var(--text-dark);
+    font-family: inherit;
+    font-size: 16px;      /* 16px 보다 작으면 아이폰이 누를 때 화면을 키운다 */
+}
+.ob-find input::placeholder { color: #5B6472; }
+.ob-hit {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 52px;
+    margin-top: 8px;
+    padding: 6px 12px;
+    border: 1px solid #7DBDA3;
+    border-radius: 10px;
+    background: var(--white);
+    color: var(--text-dark);
+    font-family: inherit;
+    font-size: 15px;
+    text-align: left;
+    cursor: pointer;
+}
+.ob-hit i { flex: none; font-size: 13px; font-style: normal; font-weight: 700; color: #04684B; }
+.ob-hit:disabled { background: #ECEFF3; border-color: #C7CDD6; cursor: default; }
+.ob-hit:disabled i { color: #4B5563; }
+.ob-hit.same { border-style: dashed; border-color: #B45309; background: #FFF9EC; cursor: default; }
+.ob-hint { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: #4B5563; }
+.ob-check:focus-visible, .ob-add:focus-visible, .ob-act:focus-visible, .ob-hit:focus-visible,
+.ob-find input:focus-visible { outline: 3px solid #7FA5E8; outline-offset: 2px; }
+body.dark-mode .ob-box { background: #1F332C; border-color: #3E7C66; }
+body.dark-mode .ob-box.empty { background: none; }
+body.dark-mode .ob-head { background: #234A3C; color: #CDEFE0; }
+body.dark-mode .ob-row, body.dark-mode .ob-find { border-color: #35584B; }
+body.dark-mode .ob-name small, body.dark-mode .ob-hit small, body.dark-mode .ob-hint, body.dark-mode .ob-dash { color: #C3CBD9; }
+body.dark-mode .ob-tag { background: #46506F; color: #E6E9F5; }
+body.dark-mode .ob-tag.plan { background: #2F5BE0; color: #fff; }
+body.dark-mode .ob-act { background: transparent; border-color: #8E97BD; }
+body.dark-mode .ob-add { background: transparent; border-color: #6FBF9F; color: #BFEBD8; }
+body.dark-mode .ob-find label { color: #CDEFE0; }
+body.dark-mode .ob-find input { border-color: #6FBF9F; }
+body.dark-mode .ob-find input::placeholder { color: #AEB6CF; }
+body.dark-mode .ob-hit { border-color: #3E7C66; }
+body.dark-mode .ob-hit.same { border-color: #E0A84A; background: #2E2617; }
+body.dark-mode .ob-hit i { color: #7FE0BC; }
+body.dark-mode .ob-hit:disabled { background: #2A3040; border-color: #4A5278; }
+body.dark-mode .ob-hit:disabled i { color: #C3CBD9; }
 
 /* ============================================================
    조 전체 출석표 (매트릭스)

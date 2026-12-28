@@ -9,6 +9,8 @@ import {
     getTeamMembers,
     getLocationImage,
     getLunchRequest,
+    getTeamOnsite,
+    findOnsite,
     getTeamLink,
     getSessions,
     getMyAttendance,
@@ -30,14 +32,15 @@ import {
     loadAttendanceForSession,
     saveAttendance,
     saveLunch,
+    saveOnsite,
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=144';
+} from './scripts/members-data.js?v=145';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=144';
-import { adminSignIn } from './scripts/admin-auth.js?v=144';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=144';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=145';
+import { adminSignIn } from './scripts/admin-auth.js?v=145';
+import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=145';
 
 // 1-1. 내 정보 기억
 //
@@ -1002,14 +1005,14 @@ function renderTeamMembers(members, teamName, role) {
                     data-initial="${initial ? '1' : '0'}">`
             : `<span class="attendance-badge" title="시트에 적힌 표기입니다. 바꾸려면 시트에서 고치세요.">${escapeHtml(status)}</span>`;
 
-        if (lunch) return lunchRowHtml(lunch, m, control);
+        if (lunch) return lunchRowHtml(lunch, m, control, session);
 
         return `
             <div class="team-member-item">
                 <div style="display: flex; align-items: center; gap: 10px;">
                     ${control}
                     <span class="member-name">
-                        ${escapeHtml(m.name)}(${escapeHtml(m.phone)}) ${lunchIcon}
+                        ${escapeHtml(m.name)}(${escapeHtml(m.phone)}) ${lunchIcon}${ownOnsiteTag(m._uuid, session)}
                     </span>
                 </div>
                 ${m.role && String(m.role).trim() !== '조원' ? `<span class="member-role-tag">${escapeHtml(m.role)}</span>` : ''}
@@ -1017,6 +1020,7 @@ function renderTeamMembers(members, teamName, role) {
         `;
     }).join('');
 
+    renderOnsite(teamName, session, locked);
     setupSaveBar();
 }
 
@@ -1124,7 +1128,7 @@ function lunchHeadHtml(req, session) {
         </div>`;
 }
 
-function lunchRowHtml(req, m, control) {
+function lunchRowHtml(req, m, control, session) {
     const role = String(m.role || '').trim();
     const tag = role && role !== '조원' ? `<span class="member-role-tag">${escapeHtml(role)}</span>` : '';
     // 배지(◎ · 돌봄)만 있는 줄은 누를 체크박스가 없으므로 label 로 묶지 않는다.
@@ -1134,7 +1138,7 @@ function lunchRowHtml(req, m, control) {
             <${el} class="lr-l">
                 ${control}
                 <span class="lr-name">
-                    <span class="member-name">${escapeHtml(m.name)}(${escapeHtml(m.phone)})</span>${tag}
+                    <span class="member-name">${escapeHtml(m.name)}(${escapeHtml(m.phone)})</span>${tag}${ownOnsiteTag(m._uuid, session)}
                     ${req.people.get(m._uuid)?.prev ? '<span class="lr-prev">🍙 지난달 신청</span>' : ''}
                 </span>
             </${el}>
@@ -1208,6 +1212,243 @@ async function saveLunchChanges(req) {
     }
 }
 
+// ============================================================================
+// 온라인에서 오신 분 (v145) — 규칙은 docs/RULES.md '온라인 성도의 현장참석'
+//
+// 현장조가 우리 조로 정해진 온라인 성도가 늘 나온다. 정해지지 않은 분이 연락 없이 오면
+// 조장이 이름으로 찾아 더한다. 찾기는 서버가 한다 — 온라인 명단을 화면에 내려받지 않는다.
+//
+// 김밥처럼 **저장 버튼은 하나, 보내는 것은 따로** 다. 체크하지 않은 분은 보내지 않으므로
+// 결석이 되지 않고, 조 인원수 · 출석 수에도 넣지 않는다.
+// ============================================================================
+
+// 아직 저장하지 않은 것. 다시 그려도 남고, 조나 회차가 바뀌면 버린다 (바꾸기 전에 묻는다).
+//   picks  사람(uuid) → 오셨는가. 저장된 것과 **다른 사람만** 담는다
+//   added  찾아서 더한 분 (uuid → { id, name, team, onsite })
+//   open · found · hint   이름 입력칸이 열렸는가 · 찾은 분 · 한 줄 안내
+const onsiteDraft = { key: '', picks: new Map(), added: new Map(), open: false, found: [], hint: '' };
+let onsiteFindTimer = 0;
+let onsiteFindToken = 0;
+
+/** 지금 화면의 온라인 칸. 없으면 null. list 는 이 회차에 보일 분들 */
+function shownOnsite() {
+    const o = getTeamOnsite();
+    const team = shownMember?.team;
+    const session = teamAtt.session;
+    if (!o || !team || !session || onsiteDraft.key !== `${team}|${session}`) return null;
+    const list = o.guests.filter(g => g.onsite === team || g.records.get(session)?.team === team);
+    return { ...o, team, session, list };
+}
+
+const onsiteSaved = (o, g) => {
+    const r = g.records.get(o.session);
+    return r?.state === 'came' && r.team === o.team;
+};
+/** 그 주에 다른 조로 가신 분인가 — 그 조 이름, 아니면 '' */
+const onsiteElsewhere = (o, r) => (r && r.state === 'came' && r.team !== o.team ? r.team : '');
+const onsiteOn = (o, g) => onsiteDraft.picks.get(g.id) ?? onsiteSaved(o, g);
+const onsiteDirty = () => onsiteDraft.picks.size + onsiteDraft.added.size;
+
+function setOnsite(o, g, on) {
+    if (on === onsiteSaved(o, g)) onsiteDraft.picks.delete(g.id);
+    else onsiteDraft.picks.set(g.id, on);
+}
+
+/** 온라인 조의 조장이 보는 표시 — 자기 조원이 그 주에 현장으로 갔다 */
+function ownOnsiteTag(uuid, session) {
+    const r = getTeamOnsite()?.own.get(uuid)?.get(session);
+    if (!r) return '';
+    return `<span class="ob-tag">현장 ${escapeHtml(r.team)}${r.state === 'came' ? '' : ' 예정'}</span>`;
+}
+
+const lectureText = (date) => {
+    const s = getSessions({ all: true }).find(x => x.date === date);
+    return s?.name || s?.key || mdText(date);
+};
+function onsiteHistory(g) {
+    const came = [...g.records].filter(([, r]) => r.state === 'came').map(([d]) => d).sort();
+    return came.length ? `현장에 ${came.length}번 · 최근 ${lectureText(came[came.length - 1])}` : '';
+}
+
+function renderOnsite(teamName, session, locked) {
+    const box = document.getElementById('onsiteBox');
+    if (!box) return;
+    const key = `${teamName}|${session}`;
+    if (onsiteDraft.key !== key) {
+        Object.assign(onsiteDraft, { key, picks: new Map(), added: new Map(), open: false, found: [], hint: '' });
+        clearTimeout(onsiteFindTimer);
+        onsiteFindToken++;
+        document.getElementById('onsiteFind').innerHTML = '';
+    }
+    const o = locked ? null : shownOnsite();
+    // 그새 우리 조로 정해졌거나 저장된 분은 '더한 분' 에서 뺀다 (두 줄로 나오지 않게)
+    for (const g of o?.list || []) if (onsiteDraft.added.delete(g.id) && !onsiteSaved(o, g)) onsiteDraft.picks.set(g.id, true);
+
+    box.hidden = !o || (!o.canAdd && !o.list.length);
+    if (box.hidden) return;
+    const rows = o.list.length + onsiteDraft.added.size;
+    box.classList.toggle('empty', !rows && !onsiteDraft.open);
+    document.getElementById('onsiteHead').innerHTML = rows || onsiteDraft.open
+        ? '<b>온라인에서 오신 분</b><span>오신 분만 체크하세요. 체크하지 않아도 <b>결석으로 처리되지 않습니다.</b></span>' : '';
+    document.getElementById('onsiteList').innerHTML = o.list.map(g => onsiteRowHtml(o, g)).join('')
+        + [...onsiteDraft.added.values()].map(addedRowHtml).join('');
+    renderOnsiteFind(o);
+}
+
+function onsiteRowHtml(o, g) {
+    const r = g.records.get(o.session);
+    const other = onsiteElsewhere(o, r);
+    const past = onsiteHistory(g);
+    const tag = r?.state === 'planned' && r.team === o.team
+        ? '<span class="ob-tag plan">사전 연락</span>' : `<span class="ob-tag">온라인 ${escapeHtml(g.team)}</span>`;
+    const name = `<span class="ob-name"><b>${escapeHtml(g.name)}(${escapeHtml(g.phone)})</b>${past ? `<small>${escapeHtml(past)}</small>` : ''}</span>`;
+    if (other) return `<div class="ob-row off"><span class="ob-dash">–</span>${name}<span class="ob-tag">이 주는 ${escapeHtml(other)}</span></div>`;
+    return `<label class="ob-row">
+            <input type="checkbox" class="ob-check" data-ob="${escapeAttr(g.id)}" ${onsiteOn(o, g) ? 'checked' : ''}>
+            ${name}${tag}
+        </label>`;
+}
+
+function addedRowHtml(p) {
+    return `<div class="ob-row">
+            <input type="checkbox" class="ob-check" checked data-ob-added="${escapeAttr(p.id)}" aria-label="${escapeAttr(p.name)} 오셨음">
+            <span class="ob-name"><b>${escapeHtml(p.name)}</b><small>온라인 ${escapeHtml(p.team)} · 새로 더함</small></span>
+            <button type="button" class="ob-act" data-ob-drop="${escapeAttr(p.id)}" aria-label="${escapeAttr(p.name)} 빼기">빼기</button>
+        </div>`;
+}
+
+// 입력칸은 열고 닫을 때만 새로 그린다. 치는 동안 다시 그리면 글자와 초점이 날아간다.
+function renderOnsiteFind(o) {
+    const el = document.getElementById('onsiteFind');
+    if (!el) return;
+    if (!o.canAdd) { el.innerHTML = ''; return; }
+    const input = document.getElementById('onsiteName');
+    if (onsiteDraft.open && !input) {
+        el.innerHTML = `
+            <div class="ob-find">
+                <label for="onsiteName">오신 분 이름</label>
+                <div><input type="text" id="onsiteName" placeholder="두 글자 이상" autocomplete="off" enterkeyhint="search">
+                    <button type="button" class="ob-act" data-ob-close>닫기</button></div>
+                <div id="onsiteFound" role="status"></div>
+            </div>`;
+    } else if (!onsiteDraft.open) {
+        const some = o.list.length + onsiteDraft.added.size;
+        el.innerHTML = `<button type="button" class="ob-add" data-ob-open>${some
+            ? '+ 다른 분이 오셨으면 이름 입력' : '+ 온라인에서 오신 분이 있으면 이름 입력'}</button>`;
+        return;
+    }
+    renderOnsiteFound(o);
+}
+
+function renderOnsiteFound(o) {
+    const el = document.getElementById('onsiteFound');
+    if (!el) return;
+    const names = onsiteDraft.found.filter(p => !p.same).map(p => p.name);
+    const rows = onsiteDraft.found.map((p) => {
+        // 같은 온라인 조의 동명이인 — 고르게 두면 다른 분에게 적힌다. 뒤 4자리까지 넣게 한다.
+        if (p.same) {
+            return `<div class="ob-hit same"><span><b>${escapeHtml(p.name)}</b><small>온라인 ${escapeHtml(p.team)} 에 같은 이름이 ${p.same}명 있습니다.
+                본인께 여쭤 뒤 4자리까지 넣어 주세요. 예) ${escapeHtml(p.name)}1234</small></span></div>`;
+        }
+        const g = o.list.find(x => x.id === p.id);
+        const other = onsiteElsewhere(o, p.week);
+        const done = other ? `${other} 에서 체크함`
+            : onsiteDraft.added.has(p.id) || (g && onsiteOn(o, g)) ? '이미 체크함' : '';
+        const where = `온라인 ${p.team}${p.onsite && p.onsite !== o.team ? ` · 현장조 ${p.onsite}` : ''}`;
+        return `<button type="button" class="ob-hit" data-ob-hit="${escapeAttr(p.id)}" ${done ? 'disabled' : ''}>
+                <span><b>${escapeHtml(p.name)}</b><small>${escapeHtml(where)}</small></span><i>${escapeHtml(done || '+ 더하기')}</i>
+            </button>`;
+    }).join('');
+    const twins = names.some((n, i) => names.indexOf(n) !== i) ? '같은 이름이 있습니다. 온라인 조를 확인하고 눌러 주세요.' : '';
+    el.innerHTML = rows + [twins, onsiteDraft.hint].filter(Boolean).map(t => `<p class="ob-hint">${escapeHtml(t)}</p>`).join('');
+}
+
+// 치다 만 글자('문ㅎ')로는 찾지 않는다. 잠깐 멈췄을 때 한 번만 묻는다.
+function onOnsiteInput(value, now = false) {
+    const q = String(value).replace(/\s/g, '').replace(/[ㄱ-ㅎㅏ-ㅣ]/g, '')
+        .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+    const [, name, tail] = q.match(/^(\D*)(.*)$/);
+    clearTimeout(onsiteFindTimer);
+    const token = ++onsiteFindToken;
+    const show = (found, hint) => {
+        const o = shownOnsite();
+        if (token !== onsiteFindToken || !o) return;
+        Object.assign(onsiteDraft, { found, hint });
+        renderOnsiteFound(o);
+    };
+    if (name.length < 2) { show([], value.trim() ? '두 글자부터 찾습니다.' : ''); return; }
+    if (tail && !/^\d{4}$/.test(tail)) { show([], '뒤 4자리를 모두 넣어 주세요.'); return; }
+    onsiteFindTimer = setTimeout(async () => {
+        show(onsiteDraft.found, onsiteDraft.found.length ? '' : '찾는 중…');
+        try {
+            const found = await findOnsite(q, teamAtt.session);
+            show(found, found.length === 0 ? (tail ? '이름과 뒤 4자리가 맞는 분이 없습니다.' : '온라인 조에 없는 이름입니다. 관리자에게 알려 주세요.')
+                : found.length >= 5 ? '더 있을 수 있습니다. 이름을 끝까지 넣어 보세요.' : '');
+        } catch (err) { show([], err.message); }
+    }, now ? 0 : 300);
+}
+
+function onOnsiteClick(e) {
+    const o = shownOnsite();
+    if (!o || teamAttSaving) return;
+    const redraw = () => { renderOnsite(o.team, o.session, false); refreshSaveBar(); };
+    const close = () => { clearTimeout(onsiteFindTimer); onsiteFindToken++; Object.assign(onsiteDraft, { open: false, found: [], hint: '' }); };
+
+    if (e.target.closest('[data-ob-open]')) {
+        onsiteDraft.open = true;
+        redraw();
+        document.getElementById('onsiteName')?.focus();
+        return;
+    }
+    if (e.target.closest('[data-ob-close]')) { close(); redraw(); return; }
+    const drop = e.target.closest('[data-ob-drop], [data-ob-added]');
+    if (drop) { onsiteDraft.added.delete(drop.dataset.obDrop || drop.dataset.obAdded); redraw(); return; }
+    const hit = e.target.closest('[data-ob-hit]');
+    if (hit) {
+        const p = onsiteDraft.found.find(x => x.id === hit.dataset.obHit);
+        const g = o.list.find(x => x.id === hit.dataset.obHit);
+        if (g) setOnsite(o, g, true);                      // 위 명단에 이미 있는 분은 체크만 한다
+        else if (p) onsiteDraft.added.set(p.id, p);
+        close();
+        redraw();
+    }
+}
+
+function onOnsiteCheck(e) {
+    const o = shownOnsite();
+    const g = o?.list.find(x => x.id === e.target.dataset.ob);
+    if (!g) return;
+    if (teamAttSaving) { e.target.checked = onsiteOn(o, g); return; }
+    setOnsite(o, g, e.target.checked);
+    refreshSaveBar();
+}
+
+/** 온라인에서 오신 분을 보낸다. 됐으면 true. 안 됐으면 까닭을 알리고 false (체크는 그대로 남는다). */
+async function saveOnsiteChanges() {
+    const o = shownOnsite();
+    if (!o) return false;
+    const people = [
+        ...o.list.filter(g => onsiteDraft.picks.has(g.id))
+            .map(g => ({ id: g.id, name: g.name, phone: g.phone, state: onsiteDraft.picks.get(g.id) ? 'came' : '' })),
+        ...[...onsiteDraft.added.values()].map(p => ({ id: p.id, name: p.name, team: p.team, state: 'came' })),
+    ];
+    try {
+        const { missing, kept, taken } = await saveOnsite(o.session, people);
+        onsiteDraft.picks.clear();
+        onsiteDraft.added.clear();
+        const notes = [];
+        if (taken.length) notes.push(`다른 조에서 이미 체크해 저장하지 않았습니다: ${taken.map(t => `${t.name} → ${t.team}`).join(', ')}`);
+        if (kept.length) notes.push(`현장참석은 저장했습니다. 출석 칸에 다른 표기가 있어 그 칸은 그대로 두었습니다: ${kept.map(k => `${k.name} ${k.status}`).join(', ')}`);
+        if (missing.length) notes.push(`시트 명단에서 찾지 못해 저장하지 못했습니다. 관리자에게 알려 주세요: ${missing.join(', ')}`);
+        if (notes.length) alert(notes.join('\n'));
+        return true;
+    } catch (error) {
+        console.log('현장참석 저장 실패:', error);
+        alert('온라인에서 오신 분을 저장하지 못했습니다: ' + error.message);
+        return false;
+    }
+}
+
 function escapeHtml(v) {
     return String(v ?? '').replace(/[&<>"']/g, c => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
@@ -1263,18 +1504,31 @@ function refreshSaveBar() {
     // '변경 1건' 이라 적고 12명을 쓰면 나중에 결석이 왜 늘었는지 알 수 없다.
     info.textContent = `출석 ${present} · 결석 ${checks.length - present}`
         + (changes ? ` · 변경 ${changes}건` : '');
+
+    // 함께 저장하는 것이 있으면 한 버튼이 **무엇을 저장하는지** 줄마다 적는다.
+    const onsite = shownOnsite();
+    const extra = [];
+    if (onsite && (onsite.list.length || onsiteDraft.added.size)) {
+        const n = onsite.list.filter(g => onsiteOn(onsite, g)).length + onsiteDraft.added.size;
+        extra.push(`🙋 온라인에서 ${n}명` + (onsiteDirty() ? ' · 저장 전' : ''));
+    }
     if (lunch) {
-        // 둘을 한 버튼으로 저장하므로 **무엇이 저장되는지**를 줄마다 적는다.
         const people = getTeamMembers(shownMember.team);
         const on = people.filter(m => lunchOn(lunch, m._uuid)).length;
         const weeks = isFullMonth(lunch.dates, lunch.classDates) ? '' : ` (${lunch.dates.length}주)`;
-        const line = document.createElement('em');
-        // 김밥만 고칠 때 '결석 7' 이 저장되는 것처럼 보이면 안 된다.
+        extra.push(`🍙 ${monthText(lunch.month)} 김밥 ${on}명${weeks}`
+            + (lunchDirty() ? ' · 저장 전' : lunch.entered ? ' · 저장됨' : ' · 아직 입력 전'));
+    }
+    bar.classList.toggle('lines', extra.length > 0);
+    if (extra.length) {
+        // 다른 것만 고칠 때 '결석 7' 이 저장되는 것처럼 보이면 안 된다.
         info.textContent = changes ? `✅ 출석 ${present} · 결석 ${checks.length - present} · 저장 전` : '✅ 출석 · 바뀐 것 없음';
-        line.textContent = `🍙 ${monthText(lunch.month)} 김밥 ${on}명${weeks}`
-            + (lunchDirty() ? ' · 저장 전' : lunch.entered ? ' · 저장됨' : ' · 아직 입력 전');
-        info.append(document.createElement('br'), line);
-        const some = changes > 0 || lunchDirty();
+        for (const text of extra) {
+            const line = document.createElement('em');
+            line.textContent = text;
+            info.append(document.createElement('br'), line);
+        }
+        const some = changes > 0 || onsiteDirty() > 0 || lunchDirty();
         btn.disabled = !some;
         btn.textContent = '저장하기';      // 바뀐 것이 없으면 꺼진다. 글자가 같아야 줄이 흔들리지 않는다
         bar.classList.toggle('has-changes', some);
@@ -1302,20 +1556,20 @@ function settleSaveBar(ms) {
 }
 
 /**
- * 저장 버튼 — 바뀐 것만 보낸다. 출석이 먼저, 김밥이 다음 (GAS 가 한 번에 하나씩 쓴다).
- * 한쪽이 안 돼도 다른 쪽은 저장하고, 무엇이 안 됐는지 말한다.
+ * 저장 버튼 — 바뀐 것만 보낸다. 출석 → 온라인에서 오신 분 → 김밥 차례 (GAS 가 한 번에 하나씩 쓴다).
+ * 한쪽이 안 돼도 나머지는 저장하고, 무엇이 안 됐는지 말한다.
  */
 async function saveTeamChanges() {
     if (teamAttSaving) return;
-    const req = lunchDirty() ? shownLunch() : null;
-    const hasAtt = changedChecks().length > 0;
-    if (!req) return saveAttendanceChanges();
+    const who = shownMember;
+    const hasOnsite = !!shownOnsite() && onsiteDirty() > 0;
+    if (!hasOnsite && !lunchDirty()) return saveAttendanceChanges();
 
     let att = 'none';
-    if (hasAtt) {
+    if (changedChecks().length) {
         att = await saveAttendanceChanges();
-        if (att === 'cancelled') return;      // '지난 회차' 확인에서 멈췄다 — 김밥도 보내지 않는다
-        if (!shownMember || !lunchDirty()) return;
+        if (att === 'cancelled') return;      // '지난 회차' 확인에서 멈췄다 — 나머지도 보내지 않는다
+        if (!shownMember || shownMember.id !== who?.id) return;
     }
 
     const btn = document.getElementById('saveAttendanceBtn');
@@ -1323,18 +1577,34 @@ async function saveTeamChanges() {
     clearTimeout(saveBarTimer);
     teamAttSaving = true;
     if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
-    const saved = await saveLunchChanges(req);
+
+    const done = [];
+    let failed = false;
+    if (hasOnsite) {
+        if (await saveOnsiteChanges()) {
+            const o = shownOnsite();
+            done.push(`온라인에서 ${o ? o.list.filter(g => onsiteSaved(o, g)).length : 0}명`);
+        }
+        else failed = true;
+    }
+    const req = lunchDirty() ? shownLunch() : null;
+    if (req) {
+        if (await saveLunchChanges(req)) {
+            const now = getLunchRequest();
+            if (now) done.push(`${monthText(now.month)} 김밥 ${[...now.people.values()].filter(p => p.dates.length).length}명`);
+        } else failed = true;
+    }
     teamAttSaving = false;
 
-    const now = getLunchRequest();
-    if (saved && now && shownLunch()) {
-        const n = [...now.people.values()].filter(p => p.dates.length).length;
+    if (shownMember && teamAtt.state === 'ready') renderOnsite(shownMember.team, teamAtt.session, false);
+    if (!failed && done.length) {
         if (info) {
             info.textContent = (att === 'saved' ? '✅ 출석 저장됨 · ' : att === 'failed' ? '⚠️ 출석은 저장 안 됨 · ' : '')
-                + `✅ ${monthText(now.month)} 김밥 ${n}명 저장 완료`;
+                + `✅ ${done.join(' · ')} 저장 완료`;
         }
         if (btn) btn.textContent = '✅ 저장됨';
-        refreshLunchLabels(now);
+        const now = shownLunch();
+        if (now) refreshLunchLabels(now);
         settleSaveBar(att === 'failed' ? 6000 : 2500);
     } else {
         refreshSaveBar();
@@ -1647,7 +1917,7 @@ function initEventListeners() {
     if (picker) {
         picker.addEventListener('change', (e) => {
             // 저장하지 않은 변경이 있으면 회차를 바꿀 때 사라진다. 먼저 묻는다.
-            const pending = changedChecks().length;
+            const pending = changedChecks().length + onsiteDirty();
             if (pending && !confirm(`저장하지 않은 변경 ${pending}건이 있습니다. 버리고 회차를 바꿀까요?`)) {
                 e.target.value = getSession();
                 return;
@@ -1681,6 +1951,15 @@ function initEventListeners() {
     // 김밥 신청 — 안내 띠의 버튼과 줄마다의 신청 버튼. 명단은 다시 그려지므로 바깥에서 받는다.
     document.getElementById('teamMemberList')?.addEventListener('click', onLunchClick);
     document.getElementById('lunchNote')?.addEventListener('click', onLunchClick);
+
+    // 온라인에서 오신 분 — 체크 · 이름으로 찾기 · 더하기 · 빼기
+    const onsiteBox = document.getElementById('onsiteBox');
+    onsiteBox?.addEventListener('click', onOnsiteClick);
+    onsiteBox?.addEventListener('change', onOnsiteCheck);
+    onsiteBox?.addEventListener('input', (e) => { if (e.target.id === 'onsiteName') onOnsiteInput(e.target.value); });
+    onsiteBox?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.target.id === 'onsiteName' && !e.isComposing) onOnsiteInput(e.target.value, true);
+    });
     document.getElementById('lunchJump')?.addEventListener('click', () =>
         document.getElementById('lunchNote')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 

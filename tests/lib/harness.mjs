@@ -9,6 +9,7 @@ import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { LunchError, lunchForTeam, lunchRpc } from './lunch-fake.mjs';
+import { onsiteFind, onsiteForTeam } from './onsite-fake.mjs';
 
 /** 저장소 뿌리 (tests/lib/harness.mjs 에서 두 단계 위) */
 export const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -279,6 +280,8 @@ export function lookupBundle(fx, name, phone, today = new Date(Date.now() + 9 * 
         .map(r => ({ member_id: r.member_id, lecture: r.lecture ?? '', kind: r.kind ?? '' })),
       // 김밥 신청 — 받는 동안에만. 아니면 null.
       lunch_request: lunchForTeam(fx, ids, today),
+      // 온라인 성도의 현장참석 — 우리 조로 정해졌거나 온 분과, 우리 조원의 현장 기록.
+      onsite: onsiteForTeam(fx, me, mates),
     };
   }
 
@@ -342,6 +345,11 @@ export async function routePublicSupabase(page, fx, opts = {}) {
       if (val(opts.fail)) return json(route, 500, { message: 'boom' });
       if (val(opts.limited)) return json(route, 200, { found: false, limited: true });
       return json(route, 200, lookupBundle(data(), args.p_name, args.p_phone, val(opts.today)));
+    }
+    if (url.pathname.endsWith('/rpc/dg_onsite_find')) {
+      const args = JSON.parse(route.request().postData() || '{}');
+      (log.finds = log.finds || []).push(args);
+      return json(route, 200, onsiteFind(data(), args));
     }
     if (PUBLIC_TABLES.has(name)) {
       const d = data();

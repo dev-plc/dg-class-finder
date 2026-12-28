@@ -12,6 +12,7 @@
 
 import { serveRepo, launch, makeReporter, attendanceRowsFrom, routePublicSupabase, SHOT } from './lib/harness.mjs';
 import { lunchSave } from './lib/lunch-fake.mjs';
+import { onsiteSave } from './lib/onsite-fake.mjs';
 
 const PORT = 8091;
 const server = await serveRepo(PORT);
@@ -585,6 +586,146 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   ok('김밥: 잠긴 표를 읽지 않고, 계좌 안내를 브라우저에 남기지 않는다', !db2.privateReads.length && !(await p2.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes('예금주'), db2.privateReads.join());
   ok('김밥: 화면 오류가 없다', !errs.length, errs.join());
   await ctx2.close();
+}
+
+// ==========================================================================
+// 온라인에서 오신 분 (v145) — 조장이 체크하거나 이름으로 찾아 더한다. 규칙은 docs/RULES.md '온라인 성도의 현장참석'
+//
+// 출석 체크와 **섞이지 않는지**가 핵심이다: 안 체크한 분이 결석으로 나가거나, 조 인원수에 들어가거나,
+// 온라인 명단이 폰으로 통째로 내려오면 안 된다.
+// ==========================================================================
+{
+  const mk = (id, name, phone, team, role = '조원', location = '온라인') => ({ id, cohort_id: COHORT, name, phone, team, team_no: 9, location, role, lunch: 'X', status: 'active' });
+  const ONLINE = [mk('o1', '문하늘', '8245', 'O1'), mk('o2', '문하늘', '3308', 'O3'), mk('o3', '김민수', '1470', 'O2'), mk('o4', '김민수', '9023', 'O2'), mk('o5', '홍가람', '5512', 'O1'),
+    mk('o6', '서이든', '7034', 'O1', '조장'), mk('o7', '백다온', '6120', 'O2'), mk('c5', '오부조', '2003', 'C5', '서브튜터', '웨슬리홀')];
+  const NOW = '2025-11-09';
+  let ofx, sent, reply;
+  const reset = () => {
+    ofx = { members: [...MEMBERS, ...ONLINE], sessions: SESSIONS, attendance: ATT_ROWS.slice(),
+            onsite: { teams: { o5: 'Y1', o7: 'C5' }, records: [{ member_id: 'o5', session_date: '2025-11-02', onsite_team: 'Y1', state: 'came', prev: '' }] } };
+    sent = []; reply = null;
+  };
+  reset();
+  const ctx3 = await browser.newContext({ viewport: { width: 375, height: 900 }, deviceScaleFactor: 2, hasTouch: true });
+  const p3 = await ctx3.newPage();
+  await p3.clock.install({ time: new Date('2025-11-10T05:00:00Z') });
+  const said = [], errs = [];
+  let answer = true;
+  p3.on('dialog', d => { said.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
+  p3.on('pageerror', e => errs.push(e.message));
+  const db3 = await routePublicSupabase(p3, () => ofx, { today: '2025-11-10' });
+  await p3.route('**/script.google.com/**', (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    sent.push(body);
+    const out = (reply && reply(body)) || (body.action === 'onsite' ? onsiteSave(ofx, body, '2025-11-10') : { success: true, version: 38, saved: body.batch.length, missing: [], kept: [], changed: [], dbPushed: true });
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(out) });
+  });
+  const enter = async (name = '김조장', phone = '1111') => {
+    await p3.goto(`http://localhost:${PORT}/`, { waitUntil: 'load' });
+    await p3.evaluate(() => localStorage.clear());
+    await p3.goto(`http://localhost:${PORT}/`, { waitUntil: 'load' });
+    await p3.fill('#name', name); await p3.fill('#phone', phone); await p3.click('#searchBtn');
+    await p3.waitForSelector('#resultContainer', { state: 'visible' });
+    await p3.waitForTimeout(200);
+  };
+  const see = () => p3.evaluate(() => {
+    const t = (e) => e.innerText.replace(/\s+/g, ' ').trim(), box = document.getElementById('onsiteBox');
+    return { box: box.hidden ? null : t(box), rows: [...box.querySelectorAll('.ob-row')].map(r => [t(r), r.querySelector('input')?.checked ?? null]),
+      found: [...box.querySelectorAll('.ob-hit')].map(b => [t(b), b.tagName === 'BUTTON' && !b.disabled]), hint: [...box.querySelectorAll('.ob-hint')].map(t).join(' '),
+      bar: t(document.getElementById('attendanceSaveBar')), off: document.getElementById('saveAttendanceBtn').disabled, stats: t(document.getElementById('teamSummaryCard')),
+      wide: document.documentElement.scrollWidth - innerWidth, small: [...box.querySelectorAll('button')].filter(b => b.offsetHeight < 40).map(t) };
+  });
+  const type = async (text) => { await p3.fill('#onsiteName', text); await p3.clock.runFor(400); await p3.waitForTimeout(120); return see(); };
+  const box = (name) => p3.locator('#onsiteList .ob-row', { hasText: name }).locator('input');
+  const save = async () => { await p3.click('#saveAttendanceBtn'); await p3.waitForTimeout(300); };
+
+  await enter();
+  let v = await see();
+  const stats = v.stats;
+  ok('현장: 현장조가 우리 조인 분만 보인다 (안 체크된 채로, 지난 기록과 함께)', v.rows.length === 1 && /홍가람\(5512\) 현장에 1번 · 최근 1강 온라인 O1/.test(v.rows[0][0]) && v.rows[0][1] === false, JSON.stringify(v.rows));
+  ok('현장: 체크 안 해도 결석이 아니라고 적혀 있다', /결석으로 처리되지 않습니다/.test(v.box));
+  ok('현장: 조 인원 · 출석 수에 안 들어간다', / 4 총원 /.test(v.stats) && await p3.$$eval('#teamMemberList .team-member-item', e => e.length) === 4, v.stats);
+  await p3.locator('#teamMemberList .attendance-check').nth(1).click(); await save();
+  ok('현장: 출석만 저장하면 온라인 성도는 아무것도 안 나간다 (결석 X 도)', sent.length === 1 && sent[0].batch.length && !JSON.stringify(sent[0]).includes('홍가람'), JSON.stringify(sent));
+
+  // --- 이름으로 찾기 ---
+  reset(); await enter();
+  await p3.click('[data-ob-open]');
+  db3.finds = [];
+  v = await type('문');
+  ok('현장: 한 글자로는 묻지도 않는다', /두 글자부터/.test(v.hint) && !db3.finds.length && !v.found.length, JSON.stringify(v.hint));
+  v = await type('문ㅎ');
+  ok('현장: 치다 만 글자로도 묻지 않는다', !db3.finds.length && !v.found.length);
+  v = await type('문하');
+  ok('현장: 온라인 조가 다른 동명이인은 둘 다 조와 함께 나오고, 확인하라고 한다', v.found.map(f => f[0]).join('|') === '문하늘 온라인 O1 + 더하기|문하늘 온라인 O3 + 더하기' && /같은 이름이 있습니다/.test(v.hint), JSON.stringify([v.found, v.hint]));
+  ok('현장: 뒤 4자리는 화면에도 받은 것에도 없다', !(await p3.content()).includes('8245') && !(await p3.content()).includes('3308'));
+  ok('현장: 폰 375px 에서 넘치지 않고 단추가 손가락에 맞는다', v.wide <= 0 && !v.small.length, JSON.stringify([v.wide, v.small]));
+  v = await type('김민수');
+  ok('현장: 같은 온라인 조의 동명이인은 고를 수 없고 뒤 4자리를 넣으라고 한다', v.found.length === 1 && !v.found[0][1] && /온라인 O2 에 같은 이름이 2명/.test(v.found[0][0]) && /김민수1234/.test(v.found[0][0]), JSON.stringify(v.found));
+  const asked = db3.finds.length;
+  v = await type('김민수90');
+  ok('현장: 덜 친 번호로는 묻지 않는다', db3.finds.length === asked && /모두 넣어/.test(v.hint) && !v.found.length, v.hint);
+  v = await type('김민수9023');
+  ok('현장: 번호까지 맞으면 그 한 분만 고를 수 있다', v.found.length === 1 && v.found[0][1], JSON.stringify(v.found));
+  v = await type('김민수0000');
+  ok('현장: 번호가 틀리면 아무도 안 나온다', !v.found.length && /맞는 분이 없습니다/.test(v.hint), v.hint);
+  v = await type('오부');
+  ok('현장: 온라인 조가 아닌 사람은 안 나온다', !v.found.length && /온라인 조에 없는 이름/.test(v.hint), v.hint);
+  await type('김민수9023'); await p3.click('.ob-hit');
+  v = await see();
+  ok('현장: 누르면 체크된 채로 더해지고 저장 전이라고 말한다', /김민수 온라인 O2 · 새로 더함/.test(v.rows[1][0]) && v.rows[1][1] === true && /온라인에서 1명 · 저장 전/.test(v.bar) && !v.off, JSON.stringify([v.rows, v.bar]));
+  await p3.click('[data-ob-drop]'); v = await see();
+  ok('현장: 빼면 없던 일이 된다', v.rows.length === 1 && v.off && !sent.length, JSON.stringify(v.rows));
+
+  // --- 저장 ---
+  await p3.click('[data-ob-open]'); await type('김민수9023'); await p3.click('.ob-hit');
+  await box('홍가람').click();
+  await save(); v = await see();
+  ok('현장: 저장은 현장참석만 나간다 (출석은 안 바꿨으니 안 나간다)', sent.length === 1 && sent[0].action === 'onsite' && !('batch' in sent[0]) && sent[0].session === NOW && sent[0].by.name === '김조장', JSON.stringify(sent));
+  ok('현장: 찾아서 더한 분은 이름이 아니라 고유 번호로 보낸다', JSON.stringify(sent[0].people) === JSON.stringify([{ name: '홍가람', phone: '5512', state: 'came' }, { name: '김민수', uuid: 'o4', state: 'came' }]), JSON.stringify(sent[0].people));
+  ok('현장: 저장하면 뒤 4자리와 함께 명단에 남고 몇 명인지 말한다', /온라인에서 2명 저장 완료/.test(v.bar) && v.rows.length === 2 && v.rows.every(r => r[1]) && v.rows.some(r => r[0].includes('김민수(9023)')), JSON.stringify([v.rows, v.bar]));
+  ok('현장: 저장한 뒤에도 조 인원 · 출석 수는 그대로다', v.stats === stats, v.stats);
+  await p3.locator('#teamMemberListContainer').screenshot({ path: `${SHOT}/attendance-onsite-mobile.png` });
+  await p3.click('[data-ob-open]'); v = await type('백다');
+  ok('현장: 다른 현장조가 정해진 분은 그 조를 같이 보여 준다', /현장조 C5/.test(v.found[0][0]) && v.found[0][1], JSON.stringify(v.found));
+  ofx.onsite.records.push({ member_id: 'o7', session_date: NOW, onsite_team: 'C5', state: 'came' });
+  v = await type('백다온');
+  ok('현장: 이번 주에 다른 조에서 체크한 분은 더할 수 없다', /C5 에서 체크함/.test(v.found[0][0]) && !v.found[0][1], JSON.stringify(v.found));
+  await p3.click('[data-ob-close]');
+
+  // --- 회차 · 다시 조회 ---
+  await p3.selectOption('#sessionPicker', '2025-11-02'); await p3.waitForTimeout(250); v = await see();
+  ok('현장: 다른 주에서도 정해진 분은 보이고 체크는 그 주 것이다', v.rows.length === 2 && v.rows.find(r => r[0].includes('홍가람'))[1] === true && v.rows.find(r => r[0].includes('김민수'))[1] === false, JSON.stringify(v.rows));
+  await box('김민수').click(); answer = false; said.length = 0;
+  await p3.selectOption('#sessionPicker', NOW); await p3.waitForTimeout(200);
+  ok('현장: 저장 안 한 체크가 있으면 회차를 바꾸기 전에 묻는다', /저장하지 않은 변경 1건/.test(said[0] || '') && (await box('김민수').isChecked()), said.join());
+  answer = true;
+  await p3.selectOption('#sessionPicker', NOW); await p3.waitForTimeout(250);
+  await box('김민수').click(); await save(); v = await see();
+  ok('현장: 풀면 처음 정해진 현장조도 지워져 명단에서 빠진다', sent.at(-1).people[0].state === '' && !ofx.onsite.teams.o4 && v.rows.length === 1, JSON.stringify([sent.at(-1).people, v.rows]));
+
+  // --- 안 될 때 ---
+  said.length = 0; reply = (b) => (b.action === 'onsite' ? { success: false, version: 38, message: '시트가 바쁩니다' } : null);
+  await box('홍가람').click(); await p3.locator('#teamMemberList .attendance-check').nth(1).click(); await save(); v = await see();
+  ok('현장: 현장참석만 실패하면 출석은 저장하고, 체크는 남고, 까닭을 말한다', sent.at(-2).batch && /시트가 바쁩니다/.test(said.join()) && /저장 전/.test(v.bar) && !(await box('홍가람').isChecked()), said.join() + v.bar);
+  said.length = 0; reply = (b) => (b.action === 'onsite' ? { success: true, version: 38, saved: 0, missing: [], people: [{ i: 0, taken: 'C5' }] } : null);
+  await save();
+  ok('현장: 그새 다른 조에서 체크했으면 누구인지 · 어느 조인지 알린다', /이미 체크해.*홍가람\(5512\) → C5/.test(said.join()), said.join());
+  said.length = 0; reply = (b) => (b.action === 'onsite' ? { success: false, version: 37, message: '저장할 대상이 없습니다.' } : null);
+  await enter(); await box('홍가람').click(); await save();
+  ok('현장: 옛 스크립트면 그렇다고 알린다', /옛 버전/.test(said.join()), said.join());
+
+  // --- 다른 사람이 보면 ---
+  reset(); ofx.onsite.records.push({ member_id: 'o1', session_date: NOW, onsite_team: 'Y1', state: 'came' });
+  await enter('서이든', '7034'); v = await see();
+  ok("현장: 온라인 조의 조장에게는 칸이 없고, 자기 조원 옆에 '현장 Y1' 이 보인다", v.box === null && /문하늘\(8245\)[^)]*현장 Y1/.test((await p3.innerText('#teamMemberList')).replace(/\s+/g, ' ')), await p3.innerText('#teamMemberList'));
+  await enter('이조원', '2222');
+  ok('현장: 조원에게는 아무것도 안 보인다', !(await p3.evaluate(() => document.body.innerText)).includes('온라인에서 오신') && !(await p3.content()).includes('홍가람'));
+  ofx.onsite.teams = {}; ofx.onsite.records = []; await enter(); v = await see();
+  ok('현장: 정해진 분이 없으면 한 줄짜리 단추만 보인다', v.box === '+ 온라인에서 오신 분이 있으면 이름 입력', v.box);
+  ok('현장: 잠긴 표를 읽지 않고, 이름을 브라우저에 남기지 않는다', !db3.privateReads.length && !/문하늘|홍가람|김민수/.test(await p3.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))), db3.privateReads.join());
+  ok('현장: 화면 오류가 없다', !errs.length, errs.join());
+  await ctx3.close();
 }
 
 await browser.close();

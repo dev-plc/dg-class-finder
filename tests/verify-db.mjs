@@ -9,6 +9,7 @@
 //   · 잠근 뒤 — anon 이 명단 표를 못 읽는다 · 조회 함수는 된다 · 관리자는 읽는다
 //   · 관리자 표시 SQL · 나이/교역자 잠금 (2단계 것도 여기서 처음으로 진짜 돌려 본다)
 //   · 실제 규모에서 조회가 얼마나 걸리는가
+//   · 현장참석 — 이름으로 찾기(누가 · 무엇이 나가는가 · 시도 제한) · 조장이 받는 것 · 저장
 //   · 김밥 신청 — 열리고 닫히는 날 · 조장과 관리자가 받는 것 · 저장 (화면 검증의 가짜 서버와 같은 답인가)
 //
 // Postgres 가 없는 곳에서는 건너뛴다 — 그때는 **건너뛰었다고 크게 말한다.**
@@ -17,6 +18,7 @@ import { join } from 'node:path';
 import { ROOT, makeReporter } from './lib/harness.mjs';
 import { startTempPostgres } from './lib/pg.mjs';
 import { LunchError, lunchForTeam, lunchRpc, lunchWindow } from './lib/lunch-fake.mjs';
+import { onsiteFind, onsiteForTeam } from './lib/onsite-fake.mjs';
 
 const { ok, done } = makeReporter('DB (실제 Postgres)');
 
@@ -494,12 +496,121 @@ try {
      [ANON, GUEST, ADMIN].every(as => !apply(people, true, as).ok && !call('dg_lunch_window', {}, as).ok
        && !db.sql(`select public.dg_lunch_for_team('DG-2026', 'Y1')`, { ...as, allowError: true }).ok)
      && call('dg_lunch_window', {}, svc).ok);
+  // ==========================================================================
+  // 온라인 성도의 현장참석 (dg_onsite.sql) — 찾기 · 조장이 받는 것 · 저장
+  // ==========================================================================
+  {
+  db.sql(`insert into dg_members (cohort_id, name, phone, team, team_no, location, role, status) values
+    ('DG-2026', '문하늘', '8245', 'O1', 1, '온라인', '조장', 'active'),   ('DG-2026', '홍가람', '5512', 'O1', 2, '온라인', '', 'active'),
+    ('DG-2026', '문하늘', '3308', 'O2', 1, '온라인', '', 'active'),       ('DG-2026', '김민수', '1470', 'O2', 2, '온라인', '', 'active'),
+    ('DG-2026', '김민수', '9023', 'O2', 3, '온라인', '', 'active'),       ('DG-2026', '김민수', '7001', 'Y2', 8, '칼빈', '', 'active'),
+    ('DG-2026', '김민서', '1200', 'O1', 4, ' 온라인 ', '', 'active'),     ('DG-2026', '문하랑', '4545', 'O1', 5, '온라인', '', 'inactive'),
+    ('DG-2026', '문하나', '4546', 'Y2', 9, '오프라인', '', 'active')`);
+  db.sql(`insert into dg_members (cohort_id, name, phone, team, team_no, location, role, status)
+          select 'DG-2026', '은하수' || chr(ascii('가') + g * 28), (3000 + g)::text, 'O' || (g % 3 + 1), 10 + g, '온라인', '', 'active' from generate_series(1, 7) g;
+          insert into dg_members (cohort_id, name, phone, team, location, role, status, updated_at)
+          values ('DG-2025', '문하준', '4547', 'O1', '온라인', '', 'active', now() - interval '300 days')`);
+  const bare = lookup('김조장', '1111');
+  ok('현장: SQL 을 돌리기 전에도 조장 조회는 된다 (현장 칸만 없다)', bare.found && bare.team.onsite === null);
+  db.sqlFile(S('dg_onsite.sql'));
+
+  const ofx = { members: json(db.sql(`select json_agg(m) from (select id, cohort_id, name, phone, team, team_no, location, role, status from dg_members) m`)),
+                onsite: { teams: {}, records: [] } };
+  const pid = (n, ph) => ofx.members.find(m => m.name === n && m.phone === ph).id;
+  const [sky1, sky2, garam, minsu, seo] = [pid('문하늘', '8245'), pid('문하늘', '3308'), pid('홍가람', '5512'), pid('김민수', '1470'), pid('김민서', '1200')];
+  const rec = (member_id, session_date, onsite_team, st) => ({ member_id, session_date, onsite_team, state: st });
+  ofx.onsite.teams = { [garam]: 'Y1', [sky2]: 'Y2', [minsu]: 'T5' };
+  ofx.onsite.records = [rec(garam, '2026-06-28', 'Y1', 'came'), rec(garam, '2026-07-05', 'Y2', 'came'), rec(garam, '2026-07-12', 'Y1', 'planned'),
+                        rec(sky2, '2026-07-05', 'Y1', 'came'), rec(minsu, '2026-07-05', 'T5', 'came')];
+  const setOnsite = (list, session = '2026-07-05', as = svc) => db.sql(
+    `select public.dg_onsite_apply('DG-2026', '${session}', ${lit(JSON.stringify(list))}::jsonb)`, { ...as, allowError: true });
+  const row = (id, status = null) => ({ id, onsite_team: ofx.onsite.teams[id] || '', status,
+    records: ofx.onsite.records.filter(r => r.member_id === id).map(({ session_date, onsite_team, state }) => ({ session_date, onsite_team, state })) });
+  ok('현장: 저장한다', one(setOnsite([row(garam, 'O'), row(sky2, 'O'), row(minsu)])) === '3');
+
+  const find = (q, who = ['김조장', '1111'], as = ANON, session = '2026-07-05') => {
+    const r = db.sql(`select public.dg_onsite_find(${lit(who[0])}, ${lit(who[1])}, ${lit(q)}, '${session}')`, { ...as, allowError: true });
+    return r.ok ? json(r) : { error: r.err };
+  };
+  const clearLog = () => db.sql('delete from dg_lookup_log');
+  const wrong = [];
+  for (const q of ['문하', '문하늘', '하늘', '김민', '김민수', '김 민 수', '김민수1', '김민수14', '김민수1470', '김민수 9023', '김민수7001', '김민수0000', '은하',
+                   '홍가람5512', '홍가람55123', '문하늘3308', '문', '', 'ㅁㅎ', '문ㅎ', '문하ㄴ', '%%', '__', '1470', '5512', '이조원', '문하랑', '문하나', '문하준']) {
+    clearLog();
+    const real = canon(find(q)), fake = canon(onsiteFind(ofx, { p_name: '김조장', p_phone: '1111', p_query: q, p_session: '2026-07-05' }));
+    if (real !== fake) wrong.push(`${q}: ${real} ≠ ${fake}`);
+  }
+  ok('현장: 이름으로 찾기의 답이 가짜 서버와 같다 (29가지)', wrong.length === 0, wrong.slice(0, 3).join('\n'));
+  clearLog();
+  const two = find('문하').people;
+  ok('현장: 온라인 조가 다른 동명이인은 둘 다 나오고, **뒤 4자리는 안 나간다**',
+     two.length === 2 && two.map(p => p.team).join() === 'O1,O2' && two[1].onsite_team === 'Y2' && two[1].week.onsite_team === 'Y1'
+     && !/8245|3308|phone/.test(JSON.stringify(two)), JSON.stringify(two));
+  const same = find('김민수').people;
+  ok('현장: 같은 온라인 조의 동명이인은 한 줄이고 고를 번호가 없다', same.length === 1 && same[0].same === 2 && !same[0].id, JSON.stringify(same));
+  ok('현장: 뒤 4자리까지 넣으면 그 한 분', find('김민수1470').people.map(p => p.id).join() === minsu);
+  ok('현장: 한 번에 5명까지', find('은하').people.length === 5);
+  ok('현장: 온라인 조가 아닌 사람 · 내려간 사람 · 지난 기수는 안 나온다',
+     ['이조원', '이조원2222', '김민수7001', '문하랑', '문하나', '문하준'].every(q => find(q).people.length === 0));
+  clearLog();
+  ok('현장: 조장이 아니면 아무것도 안 준다 (조원 · 틀린 번호 · 조 없는 조장 · 온라인 조의 조장)',
+     [['이조원', '2222'], ['김조장', '9999'], ['조없는장', '8888'], ['문하늘', '8245'], ['', '']].every(who => find('문하', who).people?.length === 0));
+  clearLog();
+  for (let i = 0; i < 29; i++) find('김민수' + (5000 + i));
+  const last = find('김민수5029'), blocked = find('김민수1470');
+  ok('현장: 번호를 차례로 넣어 보면 조회와 같은 제한에 걸린다 (맞는 번호도 안 받는다)',
+     last.people?.length === 0 && blocked.limited === true && !blocked.people, JSON.stringify([last, blocked]));
+  ok('현장: 다른 이름은 계속 찾을 수 있다', find('문하').people?.length === 2);
+  clearLog();
+  for (let i = 0; i < 20; i++) find('문하', ['김조장', '0000'], { ...ANON, headers: { 'x-forwarded-for': '9.9.9.9' } });
+  ok('현장: 조장 번호를 차례로 넣어 보는 것도 같은 제한에 걸린다', find('문하', ['김조장', '1111'], { ...ANON, headers: { 'x-forwarded-for': '9.9.9.9' } }).limited === true);
+  clearLog();
+
+  // --- 조장이 받는 것 ---
+  db.sqlFile(S('dg_lookup.sql'));
+  const teamOf = (n, ph) => lookup(n, ph).team?.onsite;
+  const fakeTeam = (n, ph) => { const me = ofx.members.find(m => m.id === pid(n, ph)); return onsiteForTeam(ofx, me, ofx.members.filter(m => m.status === 'active' && m.cohort_id === me.cohort_id && m.team === me.team)); };
+  const LEADS = [['김조장', '1111'], ['박다른', '3333'], ['정서브', '5551'], ['문하늘', '8245']];
+  const off = LEADS.filter(([n, ph]) => canon(teamOf(n, ph)) !== canon(fakeTeam(n, ph)));
+  ok('현장: 조장이 받는 것이 가짜 서버와 같다 (현장조 조장 셋 · 온라인 조 조장)', off.length === 0, off.map(([n, ph]) => canon(teamOf(n, ph))).join('\n'));
+  ok('현장: 우리 조로 오는 분과 온 적이 있는 분만 간다 · 남의 조로 간 분은 안 간다',
+     teamOf('김조장', '1111').guests.map(g => g.id).sort().join() === [garam, sky2].sort().join() && !JSON.stringify(teamOf('김조장', '1111')).includes(minsu));
+  ok('현장: 온라인 조의 조장은 더할 수 없고, 자기 조원이 어디로 갔는지 본다',
+     teamOf('문하늘', '8245').can_add === false && teamOf('문하늘', '8245').guests.length === 0 && teamOf('문하늘', '8245').own.length === 3);
+  ok('현장: 조원에게는 안 나간다', lookup('홍가람', '5512').team === null && !JSON.stringify(lookup('홍가람', '5512')).includes('onsite'));
+
+  // --- 저장 ---
+  const att = (id, d = '2026-07-05') => one(db.sql(`select coalesce((select status from dg_attendance where member_id = '${id}' and session_date = '${d}'), '없음')`));
+  ok('현장: 출석 칸은 준 것만 바뀐다', att(garam) === 'O' && att(sky2) === 'O' && att(minsu) === '없음', [att(garam), att(sky2), att(minsu)].join());
+  const all = () => one(db.sql(`select (select count(*) from dg_onsite_members) || '·' || (select count(*) from dg_onsite)`));
+  setOnsite([row(garam, 'O'), row(sky2, 'O'), row(minsu)]);
+  ok('현장: 두 번 저장해도 같다', all() === '3·5', all());
+  setOnsite([{ id: garam, onsite_team: '', status: '', records: [row(garam).records[0]] }]);
+  ok('현장: 그 사람의 기록을 시트에 적힌 그대로 맞춘다 (빠진 것은 지우고, 다른 사람은 그대로)',
+     all() === '2·3' && att(garam) === '없음' && att(sky2) === 'O', `${all()} ${att(garam)}`);
+  const half = setOnsite([{ ...row(sky2), onsite_team: 'Y9' }, { id: '00000000-0000-0000-0000-000000000000', onsite_team: 'Y1', records: [] }]);
+  ok('현장: 하나라도 명단에 없으면 한 줄도 안 바뀐다', !half.ok && one(db.sql(`select onsite_team from dg_onsite_members where member_id = '${sky2}'`)) === 'Y2');
+  ok('현장: 모르는 상태는 안 들어간다', !setOnsite([{ id: seo, onsite_team: 'Y1', records: [{ session_date: '2026-07-05', onsite_team: 'Y1', state: 'maybe' }] }]).ok);
+
+  // --- 권한 ---
+  const OT = ['dg_onsite_members', 'dg_onsite'];
+  ok('현장: 표 둘은 관리자만 읽는다 (anon 거절 · 로그인만 한 사람은 0줄)',
+     OT.every(t => /permission denied/.test(db.sql(`select count(*) from ${t}`, { ...ANON, allowError: true }).err)
+       && [GUEST, SELF_MADE].every(as => one(db.sql(`select count(*) from ${t}`, as)) === '0') && Number(one(db.sql(`select count(*) from ${t}`, ADMIN))) > 0));
+  ok('현장: 관리자도 화면에서 표를 고치지 못하고, 저장 함수는 GAS 만 부른다',
+     OT.every(t => !db.sql(`delete from ${t}`, { ...ADMIN, allowError: true }).ok)
+     && [ANON, GUEST, ADMIN].every(as => !setOnsite([row(seo)], '2026-07-05', as).ok
+       && !db.sql(`select public.dg_onsite_for_team('DG-2026', 'Y1', '')`, { ...as, allowError: true }).ok));
+  ok('현장: 다시 실행해도 기록이 남는다', db.sqlFile(S('dg_onsite.sql'), { allowError: true }).ok && all() === '2·3');
+  }
+
   // 함수 안에서도 다시 막지만, 부를 수 있는 것 자체가 이것뿐이어야 한다. 새 함수를 만들고 권한 걷기를 빠뜨리면 여기서 걸린다.
   const callable = (role) => db.sql(`select p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'dg\\_%'
     and p.prorettype <> 'trigger'::regtype and has_function_privilege('${role}', p.oid, 'execute') order by 1`).rows.join();
-  ok('로그인하지 않은 사람이 부를 수 있는 함수는 조회와 판정 둘뿐이다', callable('anon') === 'dg_is_admin,dg_is_tutor_role,dg_lookup', callable('anon'));
+  ok('로그인하지 않은 사람이 부를 수 있는 함수는 조회 · 온라인 성도 찾기와 판정 둘뿐이다',
+     callable('anon') === 'dg_is_admin,dg_is_tutor_role,dg_lookup,dg_onsite_find', callable('anon'));
   ok('로그인한 사람이 더 부를 수 있는 것은 관리자 함수뿐이다 (안에서 관리자인지 다시 본다)',
-     callable('authenticated') === 'dg_admin_member_extras,dg_is_admin,dg_is_tutor_role,dg_lookup,dg_lunch_admin,dg_lunch_set_mode,dg_lunch_set_note,dg_lunch_set_period', callable('authenticated'));
+     callable('authenticated') === 'dg_admin_member_extras,dg_is_admin,dg_is_tutor_role,dg_lookup,dg_lunch_admin,dg_lunch_set_mode,dg_lunch_set_note,dg_lunch_set_period,dg_onsite_find', callable('authenticated'));
   ok('김밥: 다시 실행해도 설정 · 메모 · 신청이 남는다',
      db.sqlFile(S('dg_lunch_request.sql'), { allowError: true }).ok && db.sqlFile(S('dg_lookup.sql'), { allowError: true }).ok
      && one(db.sql(`select (select mode from dg_lunch_settings) || (select count(*) from dg_lunch_notes) || (select count(*) from dg_lunch_requests)`)) === 'auto23');

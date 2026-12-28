@@ -6,22 +6,25 @@
 // ⚠️ CACHE_VERSION 과 아래 ?v= 는 scripts/bump-version.mjs 가 함께 올린다.
 //    손으로 고치지 말 것 — 한 곳만 빠뜨려도 그 파일만 옛것이 나온다.
 
-const CACHE_VERSION = 'dgf-v144';
+const CACHE_VERSION = 'dgf-v145';
 
 const PRECACHE_URLS = [
   './',
   './index.html',
   './admin.html',
-  './style.css?v=144',
-  './admin.css?v=144',
-  './script.js?v=144',
-  './admin.js?v=144',
-  './scripts/members-data.js?v=144',
-  './scripts/hangul.js?v=144',
-  './scripts/supabase-config.js?v=144',
-  './scripts/admin-auth.js?v=144',
-  './scripts/lunch-request.js?v=144',
-  './scripts/admin-lunch.js?v=144',
+  './style.css?v=145',
+  './admin.css?v=145',
+  './script.js?v=145',
+  './admin.js?v=145',
+  './scripts/members-data.js?v=145',
+  './scripts/hangul.js?v=145',
+  './scripts/matrix-renderer.js?v=145',
+  './scripts/supabase-config.js?v=145',
+  './scripts/admin-auth.js?v=145',
+  './scripts/lunch-request.js?v=145',
+  './scripts/dom.js?v=145',
+  './scripts/admin-lunch.js?v=145',
+  './scripts/admin-onsite.js?v=145',
 ];
 
 self.addEventListener('message', (event) => {

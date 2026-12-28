@@ -576,6 +576,70 @@ if (sessionRows.length) {
   }
 }
 
+// ------------------------------------------------------------ 온라인 성도의 현장참석
+//
+// 앱이 저장할 때 GAS 가 바로 넣으므로(dg_onsite_apply) 평소에는 바뀔 것이 없다.
+// 여기는 사람이 '현장참석' 탭을 **손으로 고친 것**을 앱에 들인다.
+//
+// 못 읽었으면 넣지도 지우지도 않는다 (김밥과 같다). 탭이 아직 없는 것(no-sheet)은 고장이 아니다 —
+// 앱에서 처음 저장할 때 생긴다.
+if (gas.onsite && gas.onsite.reason !== 'no-sheet') {
+  console.log('▶ dg_onsite');
+  if (gas.onsite.reason) {
+    const msg = `⚠️ '현장참석' 탭을 못 읽었습니다 — ${gas.onsite.reason === 'no-dates'
+      ? '날짜 머리글을 하나도 못 읽었습니다' : "위 10줄 안에 'ID' · '현장조' 머리글이 없습니다"}.`;
+    console.log(`   ${msg}`);
+    lateWarnings.push(msg, '   앱의 현장참석 기록은 지난번 그대로입니다. 지우지 않았습니다.');
+  } else {
+    const uuidById = new Map(saved.map(m => [normId(`${m.name}${m.phone || ''}`), m.id]));
+    const homes = [], came = [];
+    for (const [id, p] of Object.entries(gas.onsite.byId || {})) {
+      const member_id = uuidById.get(normId(id));
+      if (!member_id) continue;                                   // 명단에서 내려간 사람
+      if (p.team) homes.push({ cohort_id: COHORT_ID, member_id, onsite_team: p.team });
+      for (const [session_date, r] of Object.entries(p.records || {})) {
+        came.push({ cohort_id: COHORT_ID, member_id, session_date, onsite_team: r.team, state: r.state });
+      }
+    }
+    const key = (r) => `${r.member_id} ${r.session_date || ''}`;
+    const have = {};
+    let missing = null;
+    for (const t of ['dg_onsite_members', 'dg_onsite']) {
+      const { data, error } = await sb.from(t).select(t === 'dg_onsite' ? 'member_id,session_date' : 'member_id').eq('cohort_id', COHORT_ID);
+      if (error) missing = error;
+      have[t] = data || [];
+    }
+    if (missing) {
+      console.log(`   ⚠️ 현장참석 표를 읽지 못했습니다 — ${missing.message}`);
+      console.log('      supabase/dg_onsite.sql 을 Supabase SQL Editor 에서 한 번 실행하세요.');
+    } else {
+      if (homes.length) await upsert('dg_onsite_members', homes, 'cohort_id,member_id');
+      if (came.length) await upsert('dg_onsite', came, 'cohort_id,member_id,session_date');
+      console.log(`   현장조 ${homes.length}명 · 기록 ${came.length}건 반영`);
+
+      // 탭에서 지운 것은 여기서도 지운다. 지금 명단에 있는 사람 · 탭에 있는 날짜만 본다.
+      // 모르는 조 이름이 있으면 안 지운다 — 잘못 적은 것이지 지운 것이 아니다.
+      const onRoster = new Set(saved.map(m => m.id)), dates = new Set(gas.onsite.dates || []);
+      const keep = { dg_onsite_members: new Set(homes.map(key)), dg_onsite: new Set(came.map(key)) };
+      let removed = 0;
+      for (const [t, list] of Object.entries(gas.onsite.unknown ? {} : have)) {
+        for (const r of list) {
+          if (!onRoster.has(r.member_id) || keep[t].has(key(r)) || (r.session_date && !dates.has(r.session_date))) continue;
+          let q = sb.from(t).delete().eq('cohort_id', COHORT_ID).eq('member_id', r.member_id);
+          if (r.session_date) q = q.eq('session_date', r.session_date);
+          const { error } = await q;
+          if (error) throw new Error(`${t} 정리 실패: ${error.message}`);
+          removed++;
+        }
+      }
+      if (removed) console.log(`   🧹 시트에서 지워진 현장참석 ${removed}건 삭제`);
+    }
+    if (gas.onsite.unknown) {
+      lateWarnings.push(`⚠️ '현장참석' 탭에 명단에 없는 조 이름이 ${gas.onsite.unknown}칸 있어 넣지 않았습니다 — 조 이름을 확인하세요.`);
+    }
+  }
+}
+
 // -------------------------------------------------------------------- 과제
 if (Array.isArray(gas.homework) && gas.homework.length) {
   console.log('▶ dg_homework');

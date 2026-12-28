@@ -47,7 +47,7 @@ const shiftRefs = (f, dr, dc) => f.replace(/(\$?)\b([A-Z]{1,2})(\$?)(\d+)\b/g, (
 class Sheet {
   constructor(ss, name, values, { formulas, notes, hidden = false } = {}) {
     const blank = () => values.map(row => row.map(() => ''));
-    Object.assign(this, { ss, name, values, formulas: formulas || blank(), notes: notes || blank(), hidden, spill: {} });
+    Object.assign(this, { ss, name, values, formulas: formulas || blank(), notes: notes || blank(), fmt: {}, hidden, spill: {} });
   }
   getName() { return this.name; }
   setName(n) { this.name = n; }
@@ -58,6 +58,9 @@ class Sheet {
   getLastColumn() { return this.values[0].length; }
   getFilter() { return this.filter || null; }
   isSheetHidden() { return this.hidden; }
+  getDataRange() { return this.getRange(1, 1, this.getMaxRows(), this.getMaxColumns()); }
+  setFrozenRows(n) { this.frozenRows = n; }
+  setFrozenColumns(n) { this.frozenCols = n; }
   showSheet() { this.hidden = false; }
   // 줄 · 열 넣고 빼기 (새 기수 준비). 구글처럼 머리글만 남기고 다 지우는 것은 막는다
   deleteRows(at, n) {
@@ -80,13 +83,17 @@ class Sheet {
       getNotes: () => cut(sh.notes),
       getValue: () => sh.values[r - 1][c - 1],
       setValue: (v) => { sh.values[r - 1][c - 1] = v; },
-      setFormula: (t) => { sh.formulas[r - 1][c - 1] = t; },
+      setFormula: (t) => { sh.formulas[r - 1][c - 1] = t; sh.values[r - 1][c - 1] = '수식값'; },
+      getFormula: () => sh.formulas[r - 1][c - 1],
+      setNote: (t) => { sh.notes[r - 1][c - 1] = t; },
+      setNumberFormat: (f) => each((R, C) => { sh.fmt[`${R},${C}`] = f; }),
       clearContent: () => { if (sh.locked) throw new Error('보호된 시트'); each((R, C) => { sh.values[R][C] = ''; sh.formulas[R][C] = ''; }); },
       clearNote: () => each((R, C) => { sh.notes[R][C] = ''; }),
       at: { sh, r, c, nr, nc },
       // 한 칸이면 받는 범위 전체에 채운다. 수식의 상대 참조는 옮긴 만큼 밀린다
       copyTo: (to, type) => { const d = to.at; for (let i = 0; i < d.nr; i++) for (let j = 0; j < d.nc; j++) {
         const R = r - 1 + (i % nr), C = c - 1 + (j % nc), R2 = d.r - 1 + i, C2 = d.c - 1 + j;
+        if (type === 'NORMAL') d.sh.fmt[`${R2},${C2}`] = '옮긴 서식';
         if (type === 'VALUES') { d.sh.values[R2][C2] = sh.values[R][C]; d.sh.formulas[R2][C2] = ''; continue; }
         d.sh.formulas[R2][C2] = shiftRefs(sh.formulas[R][C], R2 - R, C2 - C); d.sh.values[R2][C2] = '수식값';
       } },
@@ -97,7 +104,7 @@ class Sheet {
         if (!sh.formulas[R][C]) return;
         sh.formulas[R][C] = '';
         for (const [sr, sc] of sh.spill[`${R},${C}`] || []) sh.values[sr][sc] = '';      // 퍼진 값이 사라진다
-      })),
+      })) || { setFontWeight: () => {} },
     };
   }
   // 다른 파일로 복사 — 수식은 그대로, 값은 '그 파일에서 다시 계산된' 틀린 값
@@ -119,6 +126,7 @@ class Book {
   getSheetByName(n) { return this.sheets.find(s => s.name === n) || null; }
   deleteSheet(s) { if (s.locked) throw new Error('보호된 시트'); this.sheets = this.sheets.filter(x => x !== s); }
   getSpreadsheetTimeZone() { return 'Asia/Seoul'; }
+  insertSheet(name, at) { const s = new Sheet(this, name, Array.from({ length: 12 }, () => Array(6).fill(''))); this.sheets.splice(at, 0, s); return s; }
   getActiveSheet() { return this.active || this.sheets[0]; }
   setActiveSheet(s) { this.active = s; }
   toast(text) { toasts.push(text); }
@@ -162,7 +170,7 @@ const Utilities = {
   DigestAlgorithm: { MD5: 'md5', SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
   computeDigest: (algo, text) => [...createHash(algo).update(String(text), 'utf8').digest()], base64Encode: (bytes) => Buffer.from(bytes).toString('base64'),
 };
-const SHEET_ENUMS = { CopyPasteType: { PASTE_FORMULA: 'FORMULA', PASTE_VALUES: 'VALUES' }, DeveloperMetadataVisibility: { DOCUMENT: 'DOCUMENT', PROJECT: 'PROJECT' } };
+const SHEET_ENUMS = { CopyPasteType: { PASTE_FORMULA: 'FORMULA', PASTE_NORMAL: 'NORMAL', PASTE_VALUES: 'VALUES' }, DeveloperMetadataVisibility: { DOCUMENT: 'DOCUMENT', PROJECT: 'PROJECT' } };
 const ctx = {
   Utilities,
   HtmlService: { createHtmlOutput: (html) => { const o = { html, setWidth: () => o, setHeight: () => o }; return o; } },
@@ -557,6 +565,25 @@ const why = (p, n) => p.keep.find(k => k.name === n)?.why || '';
 }
 
 // ── 5. 새 기수 준비 — 백업(doGet.js) → 보관용 → 비우기 → 시작 ───────────────
+// 온라인 성도의 현장참석 — 주차 사본의 메모에 저절로 적힌다 (v9)
+{
+  const HEAD = ['ID', 'Team', '현장조', '횟수', kst('2026-12-06'), kst('2026-12-13'), kst('2027-01-03')];
+  const make = (edit) => {
+    const b = rosterBook();
+    b.db.values[2][1] = 'Team'; b.db.values.slice(3).forEach((row, i) => { row[1] = i < 3 ? 'O1' : 'O2'; });
+    const t = new Sheet(b.book, '현장참석', [['', '', '', '', '자유교제', '12강', '3강'], HEAD.slice(), ['a', 'O1', 'C3', 1, '', 'C3', ''], [' b ', 'O1', 'C3', 0, '', 'C3 예정', ''], ['c', 'O1', 'C5', 1, 'C5', '', ''], ['e', 'O2', 'C5', 1, '', 'C3', '']]);
+    b.book.sheets.push(t); edit?.(t);
+    ctx.dgaMakeWeek();
+    return { w: b.book.getSheetByName('출석부(12강)'), db: b.db, text: alerts.at(-1).text };
+  };
+  let m = make();
+  ok('현장참석: 그 주에 온 분의 메모에만 적는다 (예정 · 다른 주는 아니다)', m.w.values.slice(3).map(r => r[0]).join('|') === '온라인 O1 → C3 현장참석|||'+'|온라인 O2 → C3 현장참석' && /온 2명은 메모 열에/.test(m.text) && m.db.values[3][0] === 'DB메모', m.w.values.slice(3).map(r => r[0]).join('|') + m.text);
+  m = make((t) => { t.values[1][5] = '날짜 아님'; });
+  ok('현장참석: 그 주의 열이 없으면 사본은 만들고 못 적었다고 알린다', m.w && m.w.values.slice(3).every(r => r[0] === '') && /2026-12-13 열을 찾지 못해/.test(m.text), m.text);
+  m = make((t) => { t.values = [['']]; t.formulas = [['']]; });
+  ok('현장참석: 탭이 비어 있어도 사본은 만든다', !!m.w && /열을 찾지 못해/.test(m.text), m.text);
+}
+
 // 두 스크립트가 함께 지켜야 하는 것: 담는 탭 목록 · 지문 계산 · 표시 열쇠가 같다
 const web = readFileSync(join(ROOT, 'scripts', 'gas', 'doGet.js'), 'utf8');
 const body = (text, name) => text.slice(text.indexOf(`function ${name}(`)).split('\n}\n')[0].replace(name, '');
@@ -841,6 +868,40 @@ const all = (o) => Object.values(o).every(Boolean);
   ok('점검: 처음엔 무엇이 빠졌는지', /기수 표식: DG-2026/.test(last()) && /DB 백업: 아직 없음/.test(last()));
   backup(); ctx.dgaKeepAll(); ctx.dgaCourseCheck();
   ok('점검: 비울 수 있으면 그렇다고 한다 · 아무것도 안 쓴다', /✅ 비울 수 있습니다/.test(last()) && shot(c.book) === before, last());
+}
+
+// '현장참석' 탭(v9 · 웹앱 v38) — 있으면 백업 · 보관 · 비우기 · 새 기수에 들어가고, 없으면 새 기수에 만든다. 두 스크립트가 만드는 탭이 같다
+{
+  const madeByWeb = (book) => {
+    const db = book.getSheetByName('출석부(DB)');
+    gas.DG_makeOnsiteTab_(book, db, 2, gas.DG_buildSessions(db.values[2], 'Asia/Seoul'));
+    return book.getSheetByName('현장참석');
+  };
+  const face = (t) => JSON.stringify([t.values, t.formulas, t.fmt, t.frozenRows, t.frozenCols]);
+  const a = course(), b = course();
+  ctx.dgaMakeOnsite_(b.book);
+  const w = madeByWeb(a.book), m = b.at('현장참석');
+  ok('현장참석: 두 스크립트가 만드는 탭이 칸 · 서식까지 같다', face(w) === face(m) && m.values[0].slice(4).join() === '35강,36강,37강' && +m.values[1][4] === +kst(D3[0]) && m.fmt['2,2'] === '@' && m.fmt['2,3'] === '0', face(m).slice(0, 400));
+
+  const c = course(), t = madeByWeb(c.book);
+  Object.assign(t.values[2], ['가나1111', 'O1', 'C3', '수식값', 'C3', '', 'C3 예정']); t.formulas[2][3] = '=IF($A3="","",COUNTA(E3:3))'; t.notes[2][4] = '누르기 전 출석: X';
+  const res = backup();
+  ok('현장참석: 있으면 DB 백업과 보관용에 들어간다', res.success && res.tabs === 10 && rowsDb.some(r => r.tab === '현장참석' && r.cells[0] === '가나1111') && (ctx.dgaKeepAll(), c.keep.getSheetByName('현장참석')?.notes[2][4] === '누르기 전 출석: X'), JSON.stringify(res));
+  clear();
+  ok('현장참석: 비우면 기록 · 누르기 전 값 메모가 없어지고 머리글 · 횟수 수식은 남는다', t.values[2].every((x, i) => i === 3 || x === '') && t.formulas[2][3] && !t.notes.flat().some(Boolean) && t.values[1][2] === '현장조', JSON.stringify([t.values[2], t.notes[2]]));
+  const start = (book) => {
+    book.deleteSheet(book.getSheetByName('출석부(36강)'));
+    const db = book.getSheetByName('출석부(DB)');
+    ['2027-02-14', '2027-02-21'].forEach((d, i) => { db.values[1][7 + i] = (i + 1) + '강'; db.values[2][7 + i] = kst(d); }); db.values[1][9] = ''; db.values[2][9] = '';
+    Object.assign(db.values[3], { 2: 'YF1', 3: '새별1234', 5: '조장' });
+    ctx.dgaStartCourse();
+    return book.getSheetByName('현장참석');
+  };
+  start(c.book);
+  ok('현장참석: 새 기수를 시작하면 날짜 두 줄이 바뀌고 남는 옛 날짜는 지워진다', t.values[0].slice(4).join() === '1강,2강,' && t.values[1].slice(4).map(v => +v || '').join() === [+kst('2027-02-14'), +kst('2027-02-21'), ''].join() && t.values[1][0] === 'ID', JSON.stringify(t.values.slice(0, 2)));
+  const d = ready(); clear();
+  const born = start(d.book);
+  ok('현장참석: 한 번도 안 썼으면 새 기수를 시작할 때 만든다', d.at('출석부(DB)').values[0][0] === 'DG-2027' && born?.values[1].slice(0, 4).join() === 'ID,Team,현장조,횟수' && +born.values[1][5] === +kst('2027-02-21'), last());
 }
 
 done();

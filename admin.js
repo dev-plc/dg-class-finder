@@ -25,6 +25,7 @@ import {
     getMembers,
     getMyAttendance,
     getMyHomework,
+    getOnsiteAdmin,
     getSessions,
     getLastSync,
     getTeamExtras,
@@ -47,14 +48,15 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=144';
+} from './scripts/members-data.js?v=145';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=144';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=145';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=144';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=144';
-import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=144';
+import { matches as hangulMatches } from './scripts/hangul.js?v=145';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=145';
+import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=145';
+import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=145';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -142,6 +144,7 @@ subscribe((event) => {
 
     // 김밥 신청도 열어 두었으면 새로 읽는다 (고치는 중이면 그쪽이 알아서 건너뛴다).
     if (document.getElementById('lunchTab')?.classList.contains('active')) openLunchTab({ quiet: true });
+    if (attOnsiteOpen()) openOnsite({ quiet: true });
 
     // 출석부 출력도 스냅숏이다. 시트에서 새로 가져왔으면 **주차 목록부터**
     // 다시 세우고 김밥·과제를 다시 읽는다 — 이번 주 회차가 새로 생겼을 수도,
@@ -183,6 +186,24 @@ if (logoutBtn) {
 
 setupLunchTab(document.getElementById('lunchTab'), { compareTeamName });
 
+// 출석 관리 — '조별 출석' 과 '온라인 → 현장'. 고르던 것은 옮겨 다녀도 그대로 남는다.
+const attModeBtns = [...document.querySelectorAll('[data-att-mode]')];
+setupOnsite(document.getElementById('onsitePanel'), { compareTeamName, nearestSessionDate });
+function attOnsiteOpen() {
+    return document.getElementById('attendanceTab')?.classList.contains('active')
+        && !document.getElementById('onsitePanel')?.hidden;
+}
+for (const btn of attModeBtns) {
+    btn.addEventListener('click', () => {
+        const onsite = btn.dataset.attMode === 'onsite';
+        for (const b of attModeBtns) b.setAttribute('aria-pressed', String(b === btn));
+        document.getElementById('onsitePanel').hidden = !onsite;
+        document.getElementById('attTeamPanel').hidden = onsite;
+        if (onsite) openOnsite();
+        else loadAttendance();
+    });
+}
+
 // 탭 전환
 tabBtns.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -197,7 +218,7 @@ tabBtns.forEach(btn => {
         document.getElementById(`${tabName}Tab`).classList.add('active');
 
         // 출결·출석부 자료는 탭을 열 때 한 번만 받는다.
-        if (tabName === 'attendance') loadAttendance();
+        if (tabName === 'attendance') { loadAttendance(); if (attOnsiteOpen()) openOnsite({ quiet: true }); }
         if (tabName === 'absence') openAbsenceTab();
         if (tabName === 'lunch') openLunchTab();
         if (tabName === 'print') openPrintTab();
@@ -2109,6 +2130,7 @@ let prSessionTouched = false;     // 사람이 주차를 직접 골랐는가
 let prScope = 'all';              // 'all' | 'loc:웨슬리홀' | 'team:Y1'
 let prSkip = new Set();           // 출력에서 뺀 조
 let prLunchSet = new Set();
+let prOnsite = null;              // 현장참석 기록 (getOnsiteAdmin). 못 읽었으면 null
 // 인정 대상('과제+소감문')만 든 Set.
 let prHwSet = new Set();
 // 실제로 낸 종류 그대로 (uuid → [kind…]). 예습과제만 낸 사람이 여기에만 있다 —
@@ -2290,6 +2312,16 @@ function prScopedTeams() {
     return prTeams();
 }
 
+/**
+ * 그 주에 이 조로 오는 온라인 성도 — 사전 배정 · 현장 참석으로 처리한 분만 (docs/RULES.md).
+ * 매주 찍지 않는다. 조 인원 · 김밥 수 · 집계표에도 넣지 않는다.
+ */
+function prGuests(teamName) {
+    if (!prOnsite) return [];
+    return memberData.filter(m => prOnsite.records.get(m._uuid)?.get(prSessionDate)?.team === teamName && m.team !== teamName)
+        .sort((a, b) => compareTeamName(a.team, b.team) || compareMemberOrder(a, b));
+}
+
 function renderPrPickers() {
     if (!prSessionPicker || !prScopePicker) return;
 
@@ -2412,8 +2444,10 @@ function renderPrPreview() {
         // 특이사항에 메모가 있으면 상자를 그만큼 키우고 줄을 낮춘다. 최소 12mm 상자에서는
         // 두 줄 남짓밖에 안 들어가 여러 줄 메모가 잘렸다.
         const noteNeed = prNoteNeedMm(onNote);
-        const rowMm = prRowHeightMm(t.members.length, noteNeed);
-        const noteMm = prNoteHeightMm(t.members.length, noteNeed);
+        const guests = prGuests(t.name);
+        const lines = t.members.length + guests.length;
+        const rowMm = prRowHeightMm(lines, noteNeed);
+        const noteMm = prNoteHeightMm(lines, noteNeed);
         // 조장 줄 칸은 줄 높이를 넘으면 안 된다 (넘치면 표가 길어져 종이가 두 장이 된다) —
         // .pr-memo-box 가 높이를 막고, prFitMemos 가 글자를 줄여 맞춘다.
         const memoHtml = onLeader.length
@@ -2434,7 +2468,22 @@ function renderPrPreview() {
                 ${prCol.lunchReq() ? '<td class="pr-c-wide pr-lunchreq"></td>' : ''}
                 ${prCol.memo() ? `<td class="pr-c-memo">${i === leaderAt ? memoHtml : ''}</td>`
                                : `<td class="pr-c-fill">${i === leaderAt ? memoHtml : ''}</td>`}
+            </tr>`).join('')
+            // 온라인에서 오신 분은 맨 아래에. 번호를 안 매긴다 — 이 조의 인원이 아니다.
+            + guests.map(m => `
+            <tr class="pr-guest">
+                <td class="pr-c-no">+</td>
+                <td class="pr-name">
+                    <span class="pr-nm">${attEsc(m.name)}<span class="pr-phone">${attEsc(m.phone || '')}</span></span>
+                    <span class="pr-role">온라인 · ${attEsc(m.team)}</span>
+                </td>
+                <td class="pr-c-mark"></td>
+                ${prCol.hw() ? `<td class="pr-c-mark">${prHwAny(m._uuid) ? '✓' : ''}</td>` : ''}
+                ${prCol.lunch() ? `<td class="pr-c-mark">${prLunchSet.has(m._uuid) ? 'O' : ''}</td>` : ''}
+                ${prCol.lunchReq() ? '<td class="pr-c-wide pr-lunchreq"></td>' : ''}
+                <td class="${prCol.memo() ? 'pr-c-memo' : 'pr-c-fill'}">${prCol.memo() ? '<span class="pr-guest-note">온라인에서 참석</span>' : ''}</td>
             </tr>`).join('');
+        const guestText = guests.length ? ` · 온라인에서 ${guests.length}명` : '';
 
         return `${prSheetOpen(t.name, t.name)}
                 <section class="pr-page" style="--pr-row: ${rowMm}mm; --pr-note: ${noteMm}mm">
@@ -2442,7 +2491,7 @@ function renderPrPreview() {
                         <h2 class="pr-title">${attEsc(t.name)}</h2>
                         <span class="pr-when">${head}</span>
                     </div>
-                    <div class="pr-sub">${attEsc(t.location || '-')} · 인원 ${t.members.length}명 · 김밥 ${lunchCount}명</div>
+                    <div class="pr-sub">${attEsc(t.location || '-')} · 인원 ${t.members.length}명 · 김밥 ${lunchCount}명${guestText}</div>
                     <div class="pr-table-wrap">
                     <table class="pr-table">
                         <thead>
@@ -3282,13 +3331,18 @@ async function loadPrintData() {
     renderPrPreview();
     try {
         const s = prSessionMeta();
-        const extras = await getSessionExtras(currentSessionDate, s?.name || '');
+        const [extras, onsite] = await Promise.all([
+            getSessionExtras(currentSessionDate, s?.name || ''),
+            // 현장참석 표가 아직 없어도(SQL 을 안 넣었어도) 출석부는 나와야 한다.
+            getOnsiteAdmin().catch(() => null),
+        ]);
 
         // 기다리는 동안 사람이 주차를 바꿨으면 이 응답은 버린다. 안 버리면
         // 늦게 온 옛 주차 값이 새 주차 화면을 덮어써서, 고른 것과 다른 회차의
         // 김밥·과제가 종이에 찍힌다.
         if (prSessionDate !== currentSessionDate) return;
 
+        prOnsite = onsite;
         prLunchSet = extras.lunch;
         prHwSet = extras.homework;
         prHwKinds = extras.homeworkKinds;

@@ -1,4 +1,4 @@
-// GAS 저장 검증 — 시트를 먼저 고친 칸을 덮지 않는다 (v32 · seen) · 조장 확인(v35) · 김밥 신청(v37).
+// GAS 저장 검증 — 시트를 먼저 고친 칸을 덮지 않는다 (v32 · seen) · 조장 확인(v35) · 김밥 신청(v37) · 온라인 성도의 현장참석(v38).
 //
 // 앱은 출결을 DB 에서 읽는데 DB 는 시트보다 최대 10분 뒤처진다 (10분 트리거).
 // 그 사이 시트에 손으로 넣은 O 를 앱은 빈칸으로 보여주고, 조장이 그대로 저장하면
@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, makeReporter } from './lib/harness.mjs';
+import { onsiteSave } from './lib/onsite-fake.mjs';
 
 const SRC = join(ROOT, 'scripts', 'gas', 'doGet.js');
 const src = readFileSync(SRC, 'utf8');
@@ -47,6 +48,7 @@ const UrlFetchApp = {
       return { getResponseCode: () => hit.status, getContentText: () => JSON.stringify(hit.user) };
     }
     if (/\/rpc\/dg_lunch_/.test(url)) return lunchDb(url.split('/rpc/')[1], JSON.parse(opts.payload), opts.headers.apikey);
+    if (onsiteDb && /\/rest\/v1\//.test(url)) return onsiteDb(url.split('/rest/v1/')[1], opts);
     // 그 밖(DB 밀어넣기 등)은 이 검증의 관심사가 아니다.
     return { getResponseCode: () => 500, getContentText: () => '{}' };
   },
@@ -94,9 +96,10 @@ function resetSheet() {
   ];
 }
 let lunchBook = null;          // 김밥 신청 검증이 쓰는 가짜 시트 (맨 아래)
+let onsiteDb = null;           // 현장참석 검증이 쓰는 가짜 DB (맨 아래)
 let lunchDb = () => ({ getResponseCode: () => 404, getContentText: () => '{}' });
 const SpreadsheetApp = {
-  CopyPasteType: { PASTE_FORMULA: 'FORMULA' },
+  CopyPasteType: { PASTE_FORMULA: 'FORMULA', PASTE_NORMAL: 'NORMAL', PASTE_VALUES: 'VALUES' },
   openById: () => lunchBook || ({
     getSheetByName: () => ({
       getDataRange: () => ({ getValues: () => values }),
@@ -113,7 +116,7 @@ const stubs = { Utilities, PropertiesService, SpreadsheetApp, LockService, Conte
                 Session: { getScriptTimeZone: () => 'Asia/Seoul' }, Logger };
 const gas = new Function(...Object.keys(stubs), `
   ${src}
-  return { doPost, DG_VERSION };
+  return { doPost, doGet, DG_VERSION };
 `)(...Object.values(stubs));
 
 // 저장하는 사람(by)을 안 적으면 Y1 의 조장 김조장으로 보낸다 — 앞쪽 검증(seen 등)은
@@ -126,7 +129,7 @@ const post = (body) => {
 };
 const cell = (id) => values.find(r => r[0] === id)[5];
 
-ok('GAS 버전 37', gas.DG_VERSION === 37, String(gas.DG_VERSION));
+ok('GAS 버전 38', gas.DG_VERSION === 38, String(gas.DG_VERSION));
 
 // --- 1. 시트 O · 화면은 빈칸으로 봤다 · 보낸 값 X → 덮지 않는다 -------------------
 resetSheet();
@@ -519,6 +522,243 @@ for (const [who, token] of [['토큰 없음', undefined], ['관리자 표시 없
   }
   ok('김밥: 무작위 600번 — 김밥 탭이 읽는 날짜가 신청한 그대로고, 다른 달 · 다른 사람은 안 바뀐다', !wrong.length, JSON.stringify(wrong[0]));
   lunchBook = null;
+  delete PROPS.DG_SUPABASE_SERVICE_KEY;
+}
+
+// ==========================================================================
+// 온라인 성도의 현장참석 (v38)
+//
+// 한 번의 저장이 세 곳에 적힌다: '현장참석' 탭 · 출석부(DB) 출석 칸 · A열 메모. 셋이 같이 맞는지,
+// 풀면 셋 다 돌아가는지, 남이 적은 것(과제 · 손 메모 · 다른 조의 체크)은 그대로인지를 본다.
+//
+// 가짜 시트는 구글처럼 군다: 글자(@) 칸이 아닌 곳에 '1-2' 를 적으면 날짜로 바뀌고, 글자 칸에 수식을 넣으면 글로 남는다.
+// ==========================================================================
+{
+  const iso = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  const day = (d) => new Date(d + 'T00:00:00Z');
+  const WEEKS = [-14, -7, 0, 7, 14].map(iso), LABEL = ['28강', '29강', '자유교제', '30강', '31강'];
+  const [W1, W2, NOW, W4, W5] = WEEKS;
+  const PEOPLE = [['김온하나', '1001', 'O1', '온라인', '조원'], ['이온둘', '1002', 'O1', '온라인', '조원'], ['박온조장', '1003', 'O1', '온라인', '조장'], ['최온셋', '1004', 'O2', '온라인', ''],
+    ['정현장', '2001', 'C3', '웨슬리홀', '조장'], ['한현장', '2002', 'C3', '웨슬리홀', '조원'], ['오부조', '2003', 'C5', '웨슬리홀', '서브튜터'], ['유분반', '2004', '1-2', '웨슬리홀', '조장']];
+  const uuid = (name) => '00000000-0000-4000-8000-00000000' + PEOPLE.find(p => p[0] === name)[1];
+  const idOf = (name) => name + PEOPLE.find(p => p[0] === name)[1];
+
+  class Sheet {
+    constructor(name, values, { rows = values.length, cols = values[0]?.length || 0 } = {}) {
+      this.name = name; this.log = 0;
+      const pad = (fill) => Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => (fill ? values[r]?.[c] ?? '' : '')));
+      this.v = pad(true); this.f = pad(); this.n = pad(); this.fmt = pad();
+    }
+    all() { return [this.v, this.f, this.n, this.fmt]; }
+    getMaxRows() { return this.v.length; }
+    getMaxColumns() { return this.v[0].length; }
+    used() { let r = 0, c = 0; this.v.forEach((row, i) => row.forEach((x, j) => { if (x !== '' || this.f[i][j]) { r = Math.max(r, i + 1); c = Math.max(c, j + 1); } })); return [r || 1, c || 1]; }
+    getLastRow() { return this.used()[0]; }
+    getLastColumn() { return this.used()[1]; }
+    getDataRange() { return this.getRange(1, 1, ...this.used()); }
+    insertRowsAfter(at, n) { for (const t of this.all()) t.splice(at, 0, ...Array.from({ length: n }, () => t[at - 1].map(x => (t === this.fmt ? x : '')))); }
+    insertColumnsAfter(at, n) { for (const t of this.all()) t.forEach(row => row.splice(at, 0, ...Array(n).fill(''))); }
+    setFrozenRows(n) { this.frozenRows = n; }
+    setFrozenColumns(n) { this.frozenCols = n; }
+    getRange(r, c, nr = 1, nc = 1) {
+      const T = this;
+      if (r < 1 || c < 1 || nr < 1 || nc < 1 || r - 1 + nr > T.v.length || c - 1 + nc > T.v[0].length) throw new Error(`범위 밖 ${T.name} ${r},${c},${nr},${nc}`);
+      const cut = (t) => t.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc));
+      const each = (fn) => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) fn(r - 1 + i, c - 1 + j, i, j); };
+      const put = (R, C, v) => {
+        if (T.f[R][C]) throw new Error(`수식 칸을 덮었다 ${T.name} ${R + 1},${C + 1}`);
+        T.v[R][C] = typeof v === 'string' && /^\d{1,2}[-/]\d{1,2}$/.test(v) && T.fmt[R][C] !== '@' ? new Date(0) : v; T.log++;
+      };
+      const me = {
+        at: { T, r, c }, getValues: () => cut(T.v), getNotes: () => cut(T.n), getFormula: () => T.f[r - 1][c - 1],
+        setValue(v) { put(r - 1, c - 1, v); return me; }, setValues(b) { each((R, C, i, j) => put(R, C, b[i][j])); return me; },
+        setFormula(t) { if (T.fmt[r - 1][c - 1] === '@') T.v[r - 1][c - 1] = t; else { T.f[r - 1][c - 1] = t; T.v[r - 1][c - 1] = 0; } T.log++; return me; },
+        setNote(t) { T.n[r - 1][c - 1] = t; T.log++; return me; }, setFontWeight() { return me; },
+        setNumberFormat(f) { each((R, C) => { T.fmt[R][C] = f; }); return me; },
+        copyTo(to, type) { each((R, C, i, j) => { const d = to.at; d.T.v[d.r - 1 + i][d.c - 1 + j] = T.v[R][C]; if (type === 'NORMAL') d.T.fmt[d.r - 1 + i][d.c - 1 + j] = 'M/d'; }); },
+      };
+      return me;
+    }
+  }
+
+  let book, roster, calls, dbDown;
+  const setup = ({ att = {}, memo = {}, extra = [] } = {}) => {
+    const rows = [...PEOPLE.map(([n, p, team, loc, role]) => [memo[n] || '', team, n + p, role, loc, ...WEEKS.map(w => att[n]?.[w] ?? '')]), ...extra];
+    roster = new Sheet('출석부(DB)', [['DG-2026'], ['', '', '', '', '', ...LABEL], ['.note', 'Team', 'ID', 'role', 'Location', ...WEEKS.map(day)], ...rows], { cols: 10 });
+    const sheets = [roster];
+    book = { getSheetByName: (n) => sheets.find(s => s.name === n) || null, getSheets: () => sheets.slice(),
+             insertSheet: (n, i) => { const s = new Sheet(n, [], { rows: 6, cols: 6 }); sheets.splice(i, 0, s); return s; } };
+    lunchBook = book; calls = []; dbDown = null;
+    for (const k of Object.keys(cacheStore)) delete cacheStore[k];
+  };
+  PROPS.DG_SUPABASE_URL = 'https://db.example'; PROPS.DG_SUPABASE_SERVICE_KEY = 'service-key';
+  onsiteDb = (path, o) => {
+    const send = (code, data) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(data) });
+    if (path.startsWith('dg_members')) return send(200, PEOPLE.map(([name, phone]) => ({ id: uuid(name), name, phone })));
+    const tab = book.getSheetByName('현장참석');
+    calls.push({ name: path, args: JSON.parse(o.payload), key: o.headers.apikey, sheet: JSON.stringify(tab?.v) });
+    return dbDown ? send(dbDown, { message: 'boom' }) : send(200, 1);
+  };
+  const LEAD = { name: '정현장', phone: '2001' }, SUB = { name: '오부조', phone: '2003' };
+  const add = (name, state = 'came') => ({ name, uuid: uuid(name), state });
+  const send = (people, { by = LEAD, session = NOW, admin = false } = {}) => post(admin ? { action: 'onsite', session, people, token: 'admin-token', by: null } : { action: 'onsite', session, people, by });
+  const tab = () => book.getSheetByName('현장참석');
+  const att = (name, w = NOW) => roster.v.find(r => r[2] === idOf(name))[5 + WEEKS.indexOf(w)];
+  const memo = (name) => roster.v.find(r => r[2] === idOf(name))[0];
+  const row = (name) => (tab() ? tab().v.findIndex(r => r[0] === idOf(name)) : -1);
+  const line = (name) => (row(name) === -1 ? null : tab().v[row(name)].filter((_, c) => c !== 3).join('|'));
+  const note = (name, w = NOW) => tab()?.n[row(name)]?.[4 + WEEKS.indexOf(w)];
+  const snap = () => JSON.stringify([roster.v, tab()?.v]);
+
+  // --- 조장이 이름으로 찾아 더한다 (처음 온 분) ---
+  setup();
+  let r = send([add('김온하나')]);
+  ok('현장: 더하면 출석 O · 탭 · 메모 · 현장조가 한 번에 적힌다', r.success && r.saved === 1 && att('김온하나') === 'O' && line('김온하나') === '김온하나1001|O1|C3|||C3||' && memo('김온하나') === `O1, C3(현장:${+NOW.slice(5, 7)}/${+NOW.slice(8)})`, JSON.stringify([r, line('김온하나'), memo('김온하나')]));
+  ok('현장: 답에 뒤 4자리와 현장조가 있다 (화면이 그대로 이어 쓴다)', JSON.stringify(r.people) === JSON.stringify([{ i: 0, phone: '1001', onsite: 'C3', state: 'came', team: 'C3', status: 'O', kept: false }]), JSON.stringify(r.people));
+  const T = tab();
+  ok('현장: 탭은 출석부(DB) 의 강의명 · 날짜 두 줄을 그대로 갖는다', T.v[0].slice(4).join() === LABEL.join() && T.v[1].slice(4).every((d, i) => +d === +day(WEEKS[i])) && T.v[1].slice(0, 4).join() === 'ID,Team,현장조,횟수' && T.frozenRows === 2 && T.frozenCols === 4, JSON.stringify(T.v.slice(0, 2)));
+  ok('현장: 횟수는 수식이다 (예정은 빼고 센다)', T.f[2][3] === '=IF($A3="","",COUNTA(E3:3)-COUNTIF(E3:3,"*예정"))', T.f[2][3] || String(T.v[2][3]));
+  ok('현장: 누르기 전 값은 그 칸의 메모에 남는다', note('김온하나') === '누르기 전 출석: 빈칸\n현장조 새로 정함', note('김온하나'));
+  ok('현장: Team 칸은 안 바꾼다', roster.v.find(x => x[2] === idOf('김온하나'))[1] === 'O1');
+  ok('현장: 시트에 적은 **뒤에** DB 에 넣는다', calls.length === 1 && calls[0].name === 'rpc/dg_onsite_apply' && calls[0].key === 'service-key' && calls[0].sheet.includes('김온하나1001')
+     && JSON.stringify(calls[0].args) === JSON.stringify({ p_cohort: 'DG-2026', p_session: NOW, p_people: [{ id: uuid('김온하나'), onsite_team: 'C3', status: 'O', records: [{ session_date: NOW, onsite_team: 'C3', state: 'came' }] }] }), JSON.stringify(calls[0]?.args));
+  T.log = 0; roster.log = 0;
+  r = send([add('김온하나')]);
+  ok('현장: 같은 것을 두 번 저장하면 시트에 아무것도 안 쓴다', r.success && !T.log && !roster.log, `${T.log} ${roster.log}`);
+  r = send([add('김온하나', '')]);
+  ok('현장: 풀면 출석 · 탭 · 메모 · 새로 정한 현장조가 다 돌아간다', r.success && att('김온하나') === '' && line('김온하나') === '김온하나1001|O1||||||' && memo('김온하나') === '' && note('김온하나') === '' && calls.at(-1).args.p_people[0].onsite_team === '' && calls.at(-1).args.p_people[0].status === '' && !calls.at(-1).args.p_people[0].records.length, JSON.stringify([r, line('김온하나'), memo('김온하나')]));
+
+  // --- 이미 있던 것 지키기 ---
+  setup({ att: { 김온하나: { [W2]: 'X' }, 이온둘: { [W2]: '과제' }, 최온셋: { [W2]: '돌봄' } }, memo: { 김온하나: '출장이 잦음\nO1, C3(현장:26,29강), C5(현장:24강)\n전화 부탁', 이온둘: '연락 안 됨' } });
+  r = send([add('김온하나'), add('이온둘')], { session: W2 });
+  ok('현장: 손으로 쌓던 메모에 이어 적고 다른 글은 그대로 둔다', memo('김온하나') === '출장이 잦음\nO1, C3(현장:26,29강), C5(현장:24강)\n전화 부탁' && memo('이온둘') === '연락 안 됨\nO1, C3(현장:29강)', JSON.stringify([memo('김온하나'), memo('이온둘')]));
+  ok("현장: '과제' 는 덮지 않고 알린다 (현장 기록은 남는다)", att('이온둘', W2) === '과제' && r.people[1].kept === true && r.people[1].status === '과제' && line('이온둘') === '이온둘1002|O1|C3||C3|||' && note('이온둘', W2) === '현장조 새로 정함', JSON.stringify(r.people));
+  send([add('김온하나')], { session: W1 });
+  ok('현장: 강의 번호는 차례대로 넣는다', memo('김온하나').includes('C3(현장:26,28,29강), C5(현장:24강)'), memo('김온하나'));
+  send([add('김온하나', ''), add('이온둘', '')], { session: W2 });
+  ok('현장: 풀면 X 였던 출석은 X 로, 과제는 그대로', att('김온하나', W2) === 'X' && att('이온둘', W2) === '과제');
+  ok('현장: 풀어도 손으로 적은 메모는 남는다', memo('이온둘') === '연락 안 됨' && memo('김온하나') === '출장이 잦음\nO1, C3(현장:26,28강), C5(현장:24강)\n전화 부탁', JSON.stringify([memo('김온하나'), memo('이온둘')]));
+  send([add('최온셋')], { session: W2 });
+  roster.v.find(x => x[2] === idOf('최온셋'))[6] = 'X';
+  send([add('최온셋', '')], { session: W2 });
+  ok('현장: 그새 다른 값으로 고친 출석은 풀어도 안 건드린다', att('최온셋', W2) === 'X');
+  tab().v[row('최온셋')][4] = 'C5'; roster.v.find(x => x[2] === idOf('최온셋'))[5] = 'O';
+  send([{ name: '최온셋', phone: '1004', state: '' }], { session: W1, admin: true });
+  ok('현장: 탭에 손으로 적은 것을 풀 때는 출석을 안 건드린다 (누르기 전 값을 모른다)', att('최온셋', W1) === 'O' && tab().v[row('최온셋')][4] === '');
+
+  setup({ memo: { 김온하나: 'O1, C3(현장 : 26, 27강)' } });
+  send([add('김온하나')], { session: W2 });
+  ok('현장: 손으로 띄어 적은 메모도 읽어 한 줄로 잇는다', memo('김온하나') === 'O1, C3(현장:26,27,29강)', memo('김온하나'));
+
+  // --- 다른 현장조가 있는 분 · 관리자 ---
+  setup();
+  r = send([{ name: '이온둘', phone: '1002', onsite: 'C5', state: 'planned' }, { name: '최온셋', phone: '1004', onsite: '1-2', state: 'planned' }], { session: W4, admin: true });
+  ok("현장: 관리자의 사전 배정은 'C5 예정' 으로 적히고 출석 · 메모는 안 바뀐다", r.success && line('이온둘') === '이온둘1002|O1|C5||||C5 예정|' && att('이온둘', W4) === '' && memo('이온둘') === '' && calls[0].args.p_people[0].records[0].state === 'planned', JSON.stringify([r, line('이온둘')]));
+  ok("현장: '1-2' 같은 조 이름이 날짜로 바뀌지 않는다", line('최온셋') === '최온셋1004|O2|1-2||||1-2 예정|', line('최온셋'));
+  r = send([add('이온둘')]);
+  ok('현장: 이미 다른 현장조가 있으면 이번 주만 그 조로 적고 정한 조는 그대로', r.people[0].onsite === 'C5' && r.people[0].team === 'C3' && line('이온둘') === '이온둘1002|O1|C5|||C3|C5 예정|' && note('이온둘') === '누르기 전 출석: 빈칸', JSON.stringify([r.people, line('이온둘')]));
+  let was = snap();
+  r = send([add('이온둘')], { by: SUB });
+  ok('현장: 다른 조에서 이미 체크한 분은 안 적고 어느 조인지 알린다', r.success && r.saved === 0 && r.people[0].taken === 'C3' && snap() === was, JSON.stringify(r));
+  send([{ name: '이온둘', phone: '1002', onsite: '1-2' }], { admin: true });
+  ok('현장: 현장조를 바꾸면 안 지난 예정은 따라가고, 간 기록은 그대로다', line('이온둘') === '이온둘1002|O1|1-2|||C3|1-2 예정|', line('이온둘'));
+  r = send([add('이온둘', ''), add('박온조장')], { by: LEAD });
+  ok('현장: 다른 기록이 있으면 풀어도 현장조는 남는다', r.success && line('이온둘') === '이온둘1002|O1|1-2||||1-2 예정|' && r.people[0].onsite === '1-2', JSON.stringify([r, line('이온둘')]));
+  r = send([add('최온셋'), { name: '없는이', uuid: uuid('김온하나').replace('1001', '9999'), state: 'came' }]);
+  ok('현장: 명단에 없는 분은 알려 주고 나머지는 저장한다', r.success && r.saved === 1 && r.missing.join() === '없는이', JSON.stringify(r));
+  setup(); for (const n of ['김온하나', '이온둘', '박온조장', '최온셋']) r = send([add(n)]);
+  r = send([{ name: '한현장', phone: '2002', onsite: 'C5' }], { admin: true });
+  ok('현장: 줄이 모자라면 늘려서 적는다', r.success && tab().v.length === 7 && line('한현장') === '한현장2002|C3|C5|||||' && tab().f[6][3].includes('$A7'), JSON.stringify([r, tab().v.length, line('한현장')]));
+
+  // --- 거절 — 아무것도 안 적는다 ---
+  const refuse = (label, want, people, opt, prep = () => {}, make) => {
+    setup(make); send([add('김온하나')], { session: W2 }); prep(); was = snap(); calls = [];
+    const x = send(people, opt);
+    ok(`현장 거절: ${label}`, x.success === false && want.test(x.message) && snap() === was && !calls.length && lockHeld === 0, JSON.stringify(x));
+  };
+  refuse('온라인 조가 아닌 사람', /온라인 조의 분만/, [add('이온둘'), add('한현장')]);
+  refuse('조장이 아니다', /조장 · 서브튜터만/, [add('이온둘')], { by: { name: '한현장', phone: '2002' } });
+  refuse('온라인 조의 조장', /현장조의 조장이/, [add('이온둘')], { by: { name: '박온조장', phone: '1003' } });
+  refuse('누가 보냈는지 없다', /명단에서 찾지 못했습니다/, [add('이온둘')], { by: null });
+  refuse('조장이 사전 배정', /관리자만/, [add('이온둘', 'planned')], { session: W4 });
+  refuse('조장이 현장조 바꾸기', /관리자만/, [{ ...add('이온둘'), onsite: 'C5' }]);
+  refuse('앞날의 현장 참석', /아직 안 지난/, [add('이온둘')], { session: W4 });
+  refuse('지난 주의 사전 배정', /지난 주차/, [{ name: '이온둘', phone: '1002', onsite: 'C3', state: 'planned' }], { session: W2, admin: true });
+  refuse('수업일이 아닌 날', /시트에 없는 회차/, [add('이온둘')], { session: iso(-3) });
+  refuse('현장조 없이 현장 참석 (관리자)', /현장조를 먼저/, [{ name: '이온둘', phone: '1002', state: 'came' }], { admin: true });
+  refuse('명단에 없는 현장조', /명단에 없는 현장조/, [{ name: '이온둘', phone: '1002', onsite: 'C9' }], { admin: true });
+  refuse('온라인 조를 현장조로', /명단에 없는 현장조/, [{ name: '이온둘', phone: '1002', onsite: 'O2' }], { admin: true });
+  refuse('같은 분이 두 번', /두 번/, [add('이온둘'), { name: '이온둘', phone: '1002', state: '' }]);
+  refuse('시트에 같은 ID 가 두 줄', /같은 ID 가 두 줄/, [add('이온둘')], {}, () => {}, { extra: [['', 'O2', idOf('이온둘'), '', '온라인', '', '', '', '', '']] });
+  refuse('기수 표식이 없다 (비운 시트)', /기수 표식/, [add('이온둘')], {}, () => { roster.v[0][0] = ''; for (const k of Object.keys(cacheStore)) delete cacheStore[k]; });
+  refuse('탭의 머리글이 망가졌다', /머리글/, [add('이온둘')], {}, () => { tab().v[1][0] = '이름'; });
+
+  // --- DB 실패 ---
+  setup(); dbDown = 500;
+  r = send([add('김온하나')]);
+  ok("현장: DB 만 실패하면 성공이라 하지 않고 '한 번 더' 를 알린다", r.success === false && r.code === 'onsite-db' && /한 번 더/.test(r.message) && att('김온하나') === 'O' && lockHeld === 0, JSON.stringify(r));
+  dbDown = null; tab().log = 0; roster.log = 0; r = send([add('김온하나')]);
+  ok('현장: 한 번 더 누르면 시트는 그대로고 DB 에 다 들어간다', r.success && !tab().log && !roster.log && calls.at(-1).args.p_people[0].status === 'O' && calls.at(-1).args.p_people[0].onsite_team === 'C3');
+  dbDown = 404;
+  ok('현장: DB 함수가 없으면 무엇을 실행할지 알린다', /dg_onsite\.sql/.test(send([add('이온둘')]).message));
+
+  // --- 동기화가 읽는 것 ---
+  setup();
+  const read = () => JSON.parse(gas.doGet({ parameter: {} }).text);
+  r = read();
+  ok('현장: 탭이 없으면 그렇다고만 한다 (동기화가 지우지 않게)', r.success && JSON.stringify(r.onsite) === '{"reason":"no-sheet"}', JSON.stringify(r.onsite || r));
+  send([add('김온하나')]); send([{ name: '이온둘', phone: '1002', onsite: '1-2', state: 'planned' }], { session: W4, admin: true });
+  tab().v[row('김온하나')][5] = ' c 5 '; tab().v[row('김온하나')][4] = '모르는조';
+  r = read().onsite;
+  ok('현장: 탭을 읽어 준다 — 손으로 적은 것도, 띄어쓰기 · 대소문자는 너그럽게', JSON.stringify(r.byId[idOf('김온하나')]) === JSON.stringify({ team: 'C3', records: { [W2]: { team: 'C5', state: 'came' }, [NOW]: { team: 'C3', state: 'came' } } })
+     && JSON.stringify(r.byId[idOf('이온둘')]) === JSON.stringify({ team: '1-2', records: { [W4]: { team: '1-2', state: 'planned' } } }) && r.dates.join() === WEEKS.join(), JSON.stringify(r));
+  ok('현장: 명단에 없는 조 이름은 몇 칸인지 알린다', r.unknown === 1, String(r.unknown));
+  tab().v[1] = tab().v[1].map((v, c) => (c > 3 ? '' : v));
+  ok('현장: 날짜를 못 읽으면 까닭을 준다', read().onsite.reason === 'no-dates');
+
+  // --- 무작위: 화면 검증의 가짜 서버(onsite-fake)와 답 · 결과가 같다. 지난 결과가 다음 저장에 이어진다 ---
+  let seed = 20261228;
+  const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n, pick = (a) => a[rnd(a.length)];
+  const wrong = [], tally = { done: 0, refused: 0, taken: 0 };
+  for (let round = 0; round < 40 && !wrong.length; round++) {
+    const marks = Object.fromEntries(PEOPLE.map(([n]) => [n, Object.fromEntries(WEEKS.map(w => [w, pick(['', '', 'O', 'X', '과제'])]))]));
+    setup({ att: marks });
+    const fx = { sessions: WEEKS.map(session_date => ({ session_date })), attendance: PEOPLE.flatMap(([n]) => WEEKS.filter(w => marks[n][w]).map(w => ({ member_id: uuid(n), session_date: w, status: marks[n][w] }))),
+                 members: PEOPLE.map(([name, phone, team, location, role]) => ({ id: uuid(name), name, phone, team, location, role, cohort_id: 'DG-2026' })) };
+    for (let k = 0; k < 25; k++) {
+      const admin = !!rnd(2), session = pick(WEEKS), by = pick([LEAD, SUB, { name: '유분반', phone: '2004' }]);
+      const who = PEOPLE.map(p => p[0]).filter(n => (n.includes('온') ? !rnd(3) : !rnd(40)));
+      const people = who.map((name) => {
+        const p = rnd(2) ? { name, uuid: uuid(name) } : { name, phone: idOf(name).slice(-4) };
+        const state = pick(admin ? ['came', 'planned', '', undefined] : ['came', 'came', '']), onsite = admin ? pick(['C3', 'C5', '1-2', undefined, undefined, '']) : undefined;
+        return { ...p, ...(state === undefined ? {} : { state }), ...(onsite === undefined ? {} : { onsite }) };
+      });
+      if (!people.length) continue;
+      const real = send(people, { by, session, admin });
+      const mock = onsiteSave(fx, { session, people, by: admin ? undefined : by }, NOW, { admin });
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const inSheet = {}, inFake = {};
+      for (const [n] of PEOPLE) {
+        const i = tab() ? row(n) : -1;
+        inSheet[n] = [i === -1 ? '' : tab().v[i][2], ...WEEKS.map((w, c) => [i === -1 ? '' : tab().v[i][4 + c], att(n, w)].join())];
+        inFake[n] = [fx.onsite.teams[uuid(n)] || '', ...WEEKS.map((w) => { const x = fx.onsite.records.find(q => q.member_id === uuid(n) && q.session_date === w);
+          return [x ? x.onsite_team + (x.state === 'planned' ? ' 예정' : '') : '', fx.attendance.find(a => a.member_id === uuid(n) && a.session_date === w)?.status || ''].join(); })];
+        const came = fx.onsite.records.filter(q => q.member_id === uuid(n) && q.state === 'came').length;
+        if (!!memo(n) !== !!came) wrong.push({ round, k, n, memo: memo(n), came });
+      }
+      if (real.success !== mock.success || !same(real.people, mock.people) || !same(inSheet, inFake)) wrong.push({ round, k, admin, session, people, real, mock, diff: PEOPLE.map(p => p[0]).filter(n => !same(inSheet[n], inFake[n])).map(n => [n, inSheet[n], inFake[n]]) });
+      if (real.success && real.people.some(p => !p.taken)) {
+        for (const p of calls.at(-1).args.p_people) {                       // DB 에 보낸 것 = 시트에 적힌 것
+          const want = fx.onsite.records.filter(q => q.member_id === p.id).sort((a, b) => a.session_date.localeCompare(b.session_date)).map(({ session_date, onsite_team, state }) => ({ session_date, onsite_team, state }));
+          if (!same(p.records, want) || p.onsite_team !== (fx.onsite.teams[p.id] || '')) wrong.push({ round, k, p, want });
+        }
+      }
+      real.success ? (tally.done++, tally.taken += real.people.filter(p => p.taken).length) : tally.refused++;
+      if (wrong.length) break;
+    }
+  }
+  ok('현장: 무작위로 이어서 저장해도 가짜 서버와 답 · 시트 · DB 가 같다', !wrong.length && tally.done > 300 && tally.taken > 20 && tally.refused > 50, JSON.stringify(wrong[0] || tally));
+  lunchBook = null; onsiteDb = null;
   delete PROPS.DG_SUPABASE_SERVICE_KEY;
 }
 

@@ -2,6 +2,7 @@
 // Supabase / GAS 는 가짜 응답으로 대신한다 (컨테이너 밖으로 못 나간다).
 
 import { serveRepo, launch, makeReporter, SHOT, asAdmin, ADMIN_TOKEN } from './lib/harness.mjs';
+import { onsiteSave, onsiteTable } from './lib/onsite-fake.mjs';
 
 const PORT = 8094;
 const server = await serveRepo(PORT);
@@ -466,6 +467,110 @@ ok('9. 그렇게 했다고 알린다',
 ok('9. 나머지는 저장된다', ATT['최빈칸1004']['2026-08-09'] === 'O', ATT['최빈칸1004']['2026-08-09']);
 
 await page.screenshot({ path: `${SHOT}/dg-admin-att.png`, fullPage: true });
+
+// ==========================================================================
+// 온라인 → 현장 (v145) — 현장조 정하기 · 사전 배정 · 현장 참석, 그리고 종이 출석부. 규칙은 docs/RULES.md
+//
+// 조장이 더한 것 → 관리자 화면 → 그 주의 종이까지 한 줄로 이어 본다.
+// ==========================================================================
+{
+  const mk = (id, name, team, no, role = '조원', location = '웨슬리홀') => ({ id, cohort_id: COHORT, name, phone: String(3000 + Number(id.slice(1))), team, team_no: no, location, role, lunch: 'O', status: 'active', age: 30 });
+  const people = [...Array.from({ length: 12 }, (_, i) => mk(`c${i + 1}`, `현장원${i + 1}`, 'C3', i + 1, i ? '조원' : '조장')), mk('c20', '오부조', 'C5', 1, '조장'),
+    mk('c31', '홍가람', 'O1', 1, '조원', '온라인'), mk('c32', '문하늘', 'O1', 2, '조원', '온라인'), mk('c33', '백다온', 'O2', 1, '조원', '온라인'), mk('c34', '서이든', 'O2', 2, '조장', '온라인')];
+  const PAST = '2026-08-09', NEXT = '2026-08-16';
+  const ofx = { members: people, sessions: SESSIONS, attendance: [{ member_id: 'c33', session_date: PAST, status: '과제' }],
+                onsite: { teams: { c31: 'C3' }, records: [{ member_id: 'c31', session_date: '2026-08-02', onsite_team: 'C5', state: 'came', prev: '' }] } };
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const p = await ctx.newPage();
+  await p.clock.setFixedTime(new Date('2026-08-12T09:00:00Z'));
+  const said = [], errs = [], sent = [];
+  let answer = true, down = false;
+  p.on('dialog', d => { said.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
+  p.on('pageerror', e => errs.push(e.message));
+  await p.route('**/rest/v1/**', (route) => {
+    const u = new URL(route.request().url()), t = u.pathname.split('/').pop(), date = (u.searchParams.get('session_date') || '').replace('eq.', '');
+    if (down && t.startsWith('dg_onsite')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"code":"PGRST205","message":"no table"}' });
+    const body = t === 'dg_members' ? (u.searchParams.get('select') === 'cohort_id' ? [{ cohort_id: COHORT }] : people) : t === 'dg_sessions' ? SESSIONS
+      : t === 'dg_attendance' ? ofx.attendance.filter(a => !/^\d{4}/.test(date) || a.session_date === date) : onsiteTable(ofx, t) || [];
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await p.route('**/script.google.com/**', (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    if (body.action === 'onsite') sent.push(body);
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body.action === 'onsite' ? onsiteSave(ofx, body, TODAY, { admin: body.token === ADMIN_TOKEN }) : { success: true, today: TODAY }) });
+  });
+  await asAdmin(p, { members: people });
+  const open = async () => {
+    await p.goto(`http://localhost:${PORT}/admin.html`, { waitUntil: 'load' });
+    await p.waitForFunction(() => document.querySelectorAll('.team-card').length > 0);
+    await p.click('.tab-btn[data-tab="attendance"]'); await p.click('[data-att-mode="onsite"]'); await p.waitForTimeout(300);
+  };
+  const k = (key) => p.locator(`[data-k="${key}"]`);
+  const see = () => p.evaluate(() => {
+    const t = (e) => (e ? e.innerText.replace(/\s+/g, ' ').trim() : null), r = document.getElementById('onsitePanel');
+    return { hidden: r.hidden, team: !document.getElementById('attTeamPanel').hidden, session: r.querySelector('[data-k="session"]')?.value, all: t(r), sum: t(r.querySelector('.os-sum')), bar: t(r.querySelector('.os-bar')),
+      rows: Object.fromEntries([...r.querySelectorAll('.os-row')].map(x => [x.querySelector('b').textContent, { text: t(x), place: x.querySelector('select').value, on: [...x.querySelectorAll('[aria-pressed="true"]')].map(b => b.className.replace(/os-btn |\s*on\b/g, '').trim()).join(), off: [...x.querySelectorAll('.os-btn:disabled')].length }])) };
+  });
+  await open();
+  let v = await see();
+  ok('현장: 출석 관리 안에서 바꿔 본다 — 조별 출석은 가려진다', !v.hidden && !v.team && v.session === PAST, JSON.stringify([v.hidden, v.team, v.session]));
+  ok('현장: 정해진 분은 위에, 아직인 분은 접어 둔다', Object.keys(v.rows).join() === '홍가람' && /현장조가 정해진 분 1/.test(v.all) && /아직 정하지 않은 분 3/.test(v.all), v.all);
+  await k('hist-c31').click();
+  ok('현장: 지난 기록은 눌러서 본다 (그때 간 조로)', /현장에 1번 · 최근 17강/.test((await see()).rows.홍가람.text) && /17강 8\/2 · C5/.test((await see()).rows.홍가람.text), (await see()).rows.홍가람.text);
+  await k('rest').click(); await k('q').fill('ㅁㅎㄴ'); v = await see();
+  ok('현장: 아직인 분은 이름 · 초성으로 좁히고, 현장조를 고르기 전에는 못 누른다', Object.keys(v.rows).join() === '홍가람,문하늘' && /현장조를 먼저 고르세요/.test(v.rows.문하늘.text), JSON.stringify(v.rows));
+  ok('현장: 고를 수 있는 현장조에 온라인 조는 없다', (await k('team-c32').locator('option').allInnerTexts()).join() === '현장조 고르기,C3 · 웨슬리홀,C5 · 웨슬리홀', (await k('team-c32').locator('option').allInnerTexts()).join());
+  await k('team-c32').selectOption('C3'); v = await see();
+  ok('현장: 지난 주에는 사전 배정을 못 누른다', v.rows.문하늘.off === 1 && await k('planned-c32').isDisabled() && /1명 바뀜 · 저장 전/.test(v.bar), JSON.stringify(v.rows.문하늘));
+  await k('came-c32').click(); await k('q').fill('백다'); await k('team-c33').selectOption('C5'); await k('came-c33').click();
+  v = await see();
+  ok('현장: 저장 전에 몇 명이 어느 조인지 보인다', /현장 참석 2명/.test(v.sum) && /C3 1 · C5 1/.test(v.sum) && /2명 저장$/.test(v.bar), v.sum + v.bar);
+  answer = false; await k('session').selectOption(NEXT); v = await see();
+  ok('현장: 저장 안 한 것이 있으면 주차를 바꾸기 전에 묻는다', /저장하지 않은 변경 2명/.test(said.join()) && v.session === PAST && v.rows.문하늘.on === 'came', said.join());
+  await p.click('[data-att-mode="team"]'); await p.click('[data-att-mode="onsite"]');
+  ok('현장: 조별 출석에 다녀와도 고르던 것이 남는다', (await see()).rows.문하늘.on === 'came');
+  answer = true; await k('save').click(); await p.waitForTimeout(400); v = await see();
+  ok('현장: 저장은 바뀐 것만, 관리자 토큰으로 나간다', sent.length === 1 && sent[0].token === ADMIN_TOKEN && !sent[0].by && JSON.stringify(sent[0].people) === JSON.stringify([{ name: '문하늘', phone: '3032', state: 'came', onsite: 'C3' }, { name: '백다온', phone: '3033', state: 'came', onsite: 'C5' }]), JSON.stringify(sent[0]));
+  ok("현장: 출석 칸이 '과제' 여서 O 를 안 넣은 분을 알린다", /2명 저장했습니다. 출석 칸에 다른 표기가 있어 O 를 넣지 않은 분: 백다온\(3033\) 과제/.test(v.bar) && /출석 칸이 '과제'입니다/.test(v.rows.백다온.text) && !/출석 칸이/.test(v.rows.문하늘.text), v.bar + JSON.stringify(v.rows));
+  ok('현장: 출석은 온라인 조 줄에 들어간다', ofx.attendance.some(a => a.member_id === 'c32' && a.session_date === PAST && a.status === 'O'));
+
+  // 조장이 더한 분이 그대로 보인다 · 고르는 중이면 덮지 않는다
+  onsiteSave(ofx, { session: PAST, by: { name: '오부조', phone: '3020' }, people: [{ name: '서이든', uuid: 'c34', state: 'came' }] }, TODAY);
+  await p.click('.tab-btn[data-tab="members"]'); await p.click('.tab-btn[data-tab="attendance"]'); await p.waitForTimeout(300); v = await see();
+  ok('현장: 조장이 이름으로 더한 분이 여기 바로 나온다 (현장조까지)', v.rows.서이든?.on === 'came' && v.rows.서이든.place === 'C5', JSON.stringify(v.rows.서이든));
+
+  // 다음 주: 기억한 현장조 · 사전 배정
+  await k('session').selectOption(NEXT); await p.waitForTimeout(300); v = await see();
+  ok('현장: 다음 주에도 현장조는 그대로고 표시는 비어 있다', v.rows.문하늘.place === 'C3' && !Object.values(v.rows).some(r => r.on), JSON.stringify(v.rows));
+  ok('현장: 앞날에는 현장 참석을 못 누른다', await k('came-c32').isDisabled() && !(await k('planned-c32').isDisabled()));
+  await k('planned-c32').click(); await k('planned-c31').click(); await k('save').click(); await p.waitForTimeout(400);
+  ok('현장: 사전 배정은 출석을 넣지 않는다', !ofx.attendance.some(a => a.session_date === NEXT) && ofx.onsite.records.filter(r => r.state === 'planned').length === 2);
+  await p.screenshot({ path: `${SHOT}/dg-admin-onsite.png`, fullPage: true });
+
+  // 종이 — 그 주에 처리한 분만, 현장조 맨 아래에
+  await p.click('.tab-btn[data-tab="print"]'); await p.waitForSelector('.pr-sheet');
+  const paper = async (date) => {
+    await p.selectOption('#prSessionPicker', date); await p.waitForTimeout(500);
+    return p.$$eval('.pr-sheet', els => Object.fromEntries(els.map(e => [e.dataset.team, { sub: e.querySelector('.pr-sub').textContent, rows: [...e.querySelectorAll('tbody tr')].map(r => (r.classList.contains('pr-guest') ? '손님 ' : '') + r.innerText.replace(/\s+/g, ' ').trim()),
+      fill: parseFloat(e.querySelector('.pr-page').style.getPropertyValue('--pr-row')) * e.querySelectorAll('tbody tr').length + 3 + parseFloat(e.querySelector('.pr-page').style.getPropertyValue('--pr-note')) }])));
+  };
+  let sheet = await paper(NEXT);
+  const guests = (t) => sheet[t].rows.filter(r => r.startsWith('손님'));
+  ok('종이: 그 주에 처리한 분만 현장조 맨 아래에 나온다', guests('C3').join('|') === '손님 + 홍가람3031 온라인 · O1 온라인에서 참석|손님 + 문하늘3032 온라인 · O1 온라인에서 참석' && sheet.C3.rows.slice(-2).every(r => r.startsWith('손님')) && !guests('C5').length, JSON.stringify(guests('C3')));
+  ok('종이: 인원수에는 안 넣고 따로 적는다', /인원 12명/.test(sheet.C3.sub) && /온라인에서 2명/.test(sheet.C3.sub) && !/온라인에서/.test(sheet.C5.sub), sheet.C3.sub);
+  ok('종이: 줄이 늘어도 A4 한 장을 넘지 않는다', sheet.C3.fill <= 233 && sheet.C3.fill > 225, String(sheet.C3.fill));
+  ok('종이: 온라인 조의 장에는 그대로 있다', sheet.O1.rows.length === 2 && !guests('O1').length);
+  sheet = await paper(PAST);
+  ok('종이: 다른 주는 그 주에 온 분만', guests('C3').length === 1 && /문하늘/.test(guests('C3')[0]) && guests('C5').length === 2, JSON.stringify([guests('C3'), guests('C5')]));
+
+  // 표가 아직 없을 때 (SQL 을 안 돌렸다)
+  down = true; await open(); v = await see();
+  ok('현장: 표가 없으면 무엇을 실행할지 알린다', /dg_onsite\.sql/.test(v.all), v.all);
+  await p.click('.tab-btn[data-tab="print"]'); await p.waitForSelector('.pr-sheet'); sheet = await paper(NEXT);
+  ok('종이: 표가 없어도 출석부는 예전처럼 나온다', sheet.C3.rows.length === 12 && !guests('C3').length);
+  ok('현장: 화면 오류가 없다', !errs.length, errs.join());
+  await ctx.close();
+}
 
 await browser.close();
 server.close();

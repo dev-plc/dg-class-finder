@@ -89,6 +89,7 @@ declare
   v_me      public.dg_members%rowtype;
   v_team    jsonb := null;
   v_lunch   jsonb := null;
+  v_onsite  jsonb := null;
 begin
   -- 이름: 공백을 지우고 한글 조합 꼴을 맞춘다. 번호: 전각 숫자를 반각으로, 숫자만.
   v_name  := normalize(regexp_replace(coalesce(p_name, ''), '\s', '', 'g'), NFC);
@@ -156,6 +157,10 @@ begin
     if to_regprocedure('public.dg_lunch_for_team(text, text)') is not null then
       v_lunch := public.dg_lunch_for_team(v_cohort, v_me.team);
     end if;
+    -- 온라인 성도의 현장참석 — 우리 조로 오는 분과 그분의 현장 기록. dg_onsite.sql 이 아직 없으면 null.
+    if to_regprocedure('public.dg_onsite_for_team(text, text, text)') is not null then
+      v_onsite := public.dg_onsite_for_team(v_cohort, v_me.team, v_me.location);
+    end if;
     select jsonb_build_object(
       'members', coalesce((
         select jsonb_agg(jsonb_build_object(
@@ -186,7 +191,8 @@ begin
         from public.dg_homework h
         join public.dg_members t on t.id = h.member_id
         where t.cohort_id = v_cohort and t.status = 'active' and t.team = v_me.team), '[]'::jsonb),
-      'lunch_request', v_lunch
+      'lunch_request', v_lunch,
+      'onsite', v_onsite
     ) into v_team;
   end if;
 

@@ -4,6 +4,8 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v9 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '현장참석' 탭을 안다: 주차 사본 메모에
+//     '온라인 O1 → C3 현장참석' 을 적고, 보관 · 비우기 · 새 기수 시작에 넣는다. 탭이 없어도 다른 일은 그대로 된다)
 //   dgArchive v8 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '새 기수 시작' 이 김밥 수식을 맞출 때 날짜로 적은
 //     신청('8/2만')도 읽게 한다. 앱(doGet.js v37)이 자유교제처럼 이름이 겹치는 주를 그렇게 적는다)
 //   dgArchive v7 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '새 기수 준비' 메뉴 추가: 보관용에 넣기 · 비우기 ·
@@ -37,7 +39,7 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 8;
+var DGA_VERSION = 9;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -57,8 +59,9 @@ var DGA_OLD_TAB_PATTERNS = [/^(결석자|출석부)\(\d+강\)$/, /^출석부\(DB
 var DGA_MOVE_BUDGET_MS = 270000;              // 4분 30초. 실행 한도(6분) 전에 멈추고 '한 번 더' 를 알린다
 var DGA_DELETE_BUDGET_MS = 180000;            // 3분. 견주기를 여기서 멈춘다 — 확인 창과 지우기에 쓸 시간을 남긴다
 // 새 기수 준비 — 보관용 · DB 에 담는 탭. doGet.js 의 DG_ARCHIVE_TABS 와 같아야 한다 (주차 사본은 DGA_WEEK_TAB).
-var DGA_KEEP_TABS   = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크'];
-var DGA_CLEAR_TABS  = ['출석부(DB)', 'DG신청', '과제제출', '하차', '돌봄일정'];   // 비우는 탭
+var DGA_KEEP_TABS   = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크', '현장참석'];
+var DGA_CLEAR_TABS  = ['출석부(DB)', 'DG신청', '과제제출', '하차', '돌봄일정', '현장참석'];   // 비우는 탭
+var DGA_ONSITE_TAB  = '현장참석';             // 온라인 성도의 현장참석 (앱이 적는다). 한 번도 안 썼으면 없다 — 없어도 멈추지 않는다
 var DGA_FORM_TABS   = ['DG신청', '과제제출'];  // 폼 응답 탭 — 줄을 지우고 수식을 다시 깐다
 var DGA_CARE_TAB    = '돌봄일정';
 var DGA_LUNCH_TAB   = '김밥';
@@ -210,6 +213,7 @@ function dgaMakeWeek_(ss, week) {
     var first = layout.head + 2;
     copy.getRange(first, layout.note + 1, src.values.length - first + 1, 1).clearContent();
     if (layout.head) copy.getRange(layout.head, layout.note + 1).setValue(week.pick.name);
+    var guests = dgaOnsiteMemo_(ss, copy, src, week.pick);
     copy.setName(week.name);
     clock.lap('값으로');
   } catch (e) {
@@ -220,9 +224,45 @@ function dgaMakeWeek_(ss, week) {
   return {
     sheet: copy,
     message: "'" + week.name + "' 탭을 만들었습니다 (" + week.pick.date + ' 수업 · 메모 열은 비움 · 수식 ' + done.formulas + '칸은 값으로).\n' +
-             '만든 뒤에 출석부(DB) 에서 바뀐 출석은 이 탭에 따라오지 않습니다.' +
+             '만든 뒤에 출석부(DB) 에서 바뀐 출석은 이 탭에 따라오지 않습니다.' + guests +
              (done.errors ? '\n⚠️ 출석부(DB) 에서 이미 오류였던 칸이 ' + done.errors + '개 있습니다.' : '') + '\n' + clock.text()
   };
+}
+
+// 그 주에 현장에 온 온라인 성도의 메모 칸에 '온라인 O1 → C3 현장참석' 을 적는다. 그래서 공유내용에도 나온다.
+// 조장이 종이에 따로 안 적어도 되게 하려는 것이다. 탭이 없거나 못 읽어도 사본은 그대로 만든다.
+function dgaOnsiteMemo_(ss, copy, src, pick) {
+  var tab = ss.getSheetByName(DGA_ONSITE_TAB);
+  if (!tab) return '';
+  var tz = ss.getSpreadsheetTimeZone(), low = function (v) { return String(v).trim().toLowerCase(); };
+  var v = tab.getDataRange().getValues(), head = -1;
+  for (var i = 0; i < Math.min(10, v.length) && head === -1; i++) if (v[i].map(low).indexOf('id') !== -1) head = i;
+  var days = head === -1 ? [] : dgaDateCols_(v[head], tz);
+  var at = days.filter(function (d) { return d.date === pick.date; })[0];
+  if (!at) return "\n⚠️ '" + DGA_ONSITE_TAB + "' 탭에서 " + pick.date + ' 열을 찾지 못해, 온라인에서 오신 분의 메모는 못 적었습니다.';
+  var key = function (x) { return String(x).replace(/\s+/g, '').normalize('NFC'); };
+  var idCol = v[head].map(low).indexOf('id'), went = {};
+  v.slice(head + 1).forEach(function (row) {
+    var t = String(row[at.col]).trim();
+    if (key(row[idCol]) && t && !/예정$/.test(t)) went[key(row[idCol])] = t;
+  });
+  var names = src.values[src.layout.head].map(low), id = names.indexOf('id'), team = names.indexOf('team'), n = 0;
+  for (var r = src.layout.head + 1; r < src.values.length; r++) {
+    var to = went[key(src.values[r][id])];
+    if (!to) continue;
+    copy.getRange(r + 1, src.layout.note + 1).setValue('온라인 ' + (team === -1 ? '' : String(src.values[r][team]).trim() + ' ') + '→ ' + to + ' 현장참석');
+    n++;
+  }
+  return n ? '\n온라인에서 현장에 온 ' + n + '명은 메모 열에 적어 두었습니다.' : '';
+}
+
+// 머리글 줄에서 날짜 열들 [{ col(0부터), date }]
+function dgaDateCols_(row, tz) {
+  var out = [];
+  row.forEach(function (raw, c) { var p = dgaParseDate_(raw, tz); if (p) out.push({ col: c, y: p.y, md: p.md }); });
+  dgaFillYears_(out);
+  out.forEach(function (d) { d.date = d.y + '-' + d.md; });
+  return out;
 }
 
 // 이번 주(가장 최근 강의)와 그 사본 탭. sheet 는 아직 안 만들었으면 null.
@@ -877,7 +917,7 @@ function dgaClearPlan_(ss, target, mark) {
   });
   DGA_CLEAR_TABS.forEach(function (n) {
     var sh = ss.getSheetByName(n);
-    if (!sh) { stop.push("· '" + n + "' 탭이 없습니다."); return; }
+    if (!sh) { if (n !== DGA_ONSITE_TAB) stop.push("· '" + n + "' 탭이 없습니다."); return; }
     var area = dgaClearArea_(sh);
     if (!area.cells) return;                              // 이미 비어 있다
     tabs.push({ name: n, cells: area.cells });
@@ -907,7 +947,7 @@ function dgaClearRun_(ss, props, state) {
     props.setProperty(DGA_PROP_CLEAR, JSON.stringify(state));
   }
   return state.cohort + ' 를 비웠습니다: ' + done.join(', ') +
-    '\n\n이제 할 일\n  1. 출석부(DB) 의 강의명 · 날짜를 새 기수로 고칩니다 (' + DGA_DATE_TABS.join(' · ') + ' 탭은 저절로 바뀝니다)\n' +
+    '\n\n이제 할 일\n  1. 출석부(DB) 의 강의명 · 날짜를 새 기수로 고칩니다 (' + DGA_DATE_TABS.concat(DGA_ONSITE_TAB).join(' · ') + ' 탭은 저절로 바뀝니다)\n' +
     '  2. 새 명단(Team · ID · role)을 넣습니다\n  3. DG링크 의 안내방 주소, 일정 · 돌봄일정 의 날짜를 새 기수로 바꿉니다\n' +
     "  4. '3. 새 기수 시작' 을 누릅니다\n" +
     '그때까지 앱은 지난 기수를 보여 주고, 자동 동기화는 멈춰 있습니다 (GitHub 에 실패로 떠도 정상입니다).';
@@ -927,13 +967,14 @@ function dgaStartCourse() {
                  "\n\n표식 '" + look.cohort + "' 를 적고 새 기수를 시작할까요?", ui.ButtonSet.YES_NO) !== ui.Button.YES) return '취소';
     // 표식보다 먼저. 표식이 있으면 동기화가 읽어 가는데, 그때 김밥 날짜가 지난 기수면 김밥이 엉뚱한 주에 들어간다.
     DGA_DATE_TABS.forEach(function (n) { dgaCopyDates_(ss, n); });
+    dgaMakeOnsite_(ss);
     var lunch;
     try { lunch = dgaLunchFormulas_(ss); }
     catch (e) { lunch = '⚠️ 김밥 탭 수식을 맞추지 못했습니다: ' + e.message; }
     SpreadsheetApp.flush();
     ss.getSheetByName(DGA_ROSTER_TAB).getRange(state.row, state.col).setValue(look.cohort);
     props.deleteProperty(DGA_PROP_CLEAR);
-    var msg = "'" + look.cohort + "' 를 시작했습니다.\n" + DGA_DATE_TABS.join(' · ') + ' 탭의 강의명 · 날짜도 바꿨습니다.\n' + lunch + "\n\n관리자 화면에서 '시트에서 지금 가져오기' 를 누르면 앱이 새 기수로 바뀝니다.\n" +
+    var msg = "'" + look.cohort + "' 를 시작했습니다.\n" + DGA_DATE_TABS.concat(DGA_ONSITE_TAB).join(' · ') + ' 탭의 강의명 · 날짜도 바꿨습니다.\n' + lunch + "\n\n관리자 화면에서 '시트에서 지금 가져오기' 를 누르면 앱이 새 기수로 바뀝니다.\n" +
               "매주 내보내기를 쓰려면 '보기용 시트 지정' 을 새 기수 것으로 다시 하세요.";
     ui.alert(title, msg, ui.ButtonSet.OK);
     return msg;
@@ -1170,6 +1211,28 @@ function dgaCopyDates_(ss, name) {
   from.sheet.getRange(from.head, a + 1, 2, n)
     .copyTo(to.sheet.getRange(to.head, b + 1, 2, n), SpreadsheetApp.CopyPasteType.PASTE_VALUES, false);
   if (old > n) to.sheet.getRange(to.head, b + n + 1, 2, old - n).clearContent();
+}
+
+// '현장참석' 탭: 없으면 만들고, 있으면 강의명 · 날짜 두 줄만 새 기수로 바꾼다.
+// ⚠️ doGet.js 의 DG_makeOnsiteTab_ 과 **같은 모양**이어야 한다 (거기서는 첫 저장 때 만든다. verify-gas-archive 가 견준다).
+function dgaMakeOnsite_(ss) {
+  var from = dgaDateHead_(ss, DGA_ROSTER_TAB), first = from.cols[0], n = from.cols[from.cols.length - 1] - first + 1;
+  var names = ['ID', 'Team', '현장조', '횟수'], k = names.length, sheet = ss.getSheetByName(DGA_ONSITE_TAB), fresh = !sheet, at = k + 1;
+  if (!fresh) {
+    at = dgaDateHead_(ss, DGA_ONSITE_TAB).cols[0] + 1;    // 앞에 열을 더 넣어 두었을 수 있다
+    if (sheet.getMaxColumns() >= at) sheet.getRange(1, at, 2, sheet.getMaxColumns() - at + 1).clearContent();
+  } else sheet = ss.insertSheet(DGA_ONSITE_TAB, ss.getSheets().length);
+  var short = at - 1 + n - sheet.getMaxColumns();
+  if (short > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), short);
+  sheet.getRange(1, fresh ? 1 : at, sheet.getMaxRows(), fresh ? k + n : n).setNumberFormat('@');   // '1-2' 같은 조 이름이 날짜로 바뀌지 않게
+  var two = from.sheet.getRange(from.head, first + 1, 2, n), to = sheet.getRange(1, at, 2, n);
+  two.copyTo(to, SpreadsheetApp.CopyPasteType.PASTE_NORMAL, false);            // 날짜 칸이 숫자로 보이지 않게 서식까지
+  two.copyTo(to, SpreadsheetApp.CopyPasteType.PASTE_VALUES, false);
+  if (!fresh) return;
+  sheet.getRange(1, k, sheet.getMaxRows(), 1).setNumberFormat('0');            // 횟수는 수식이다 (글자 칸이면 수식이 글로 남는다)
+  sheet.getRange(2, 1, 1, k).setValues([names]).setFontWeight('bold');
+  sheet.setFrozenRows(2);
+  sheet.setFrozenColumns(k);
 }
 
 // 김밥 탭: 날짜 열의 수식을 하나로 맞춘다. 1강~9강 열은 옛 수식('1차(시작일)' 을 보는 것)이라 신청이 0 으로 나왔다.

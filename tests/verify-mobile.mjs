@@ -271,6 +271,24 @@ ok('김밥 신청 탭: 375px 에서 옆으로 밀리지 않는다', lunchLook.ov
 ok('김밥 신청 탭: 단추가 손가락에 맞고 글자가 세로로 쪼개지지 않는다', !lunchLook.small.length && !lunchLook.split.length, JSON.stringify(lunchLook));
 await page.screenshot({ path: `${SHOT}/dg-mobile-lunch.png` });
 
+// --- 출석 관리 안의 온라인 → 현장 ------------------------------------------------
+await page.click('.tab-btn[data-tab="attendance"]'); await page.click('[data-att-mode="onsite"]');
+await page.waitForSelector('[data-k="rest"]'); await page.click('[data-k="rest"]');
+await page.selectOption('.os-team', 'Y2');
+for (const width of [375, 320]) {
+  await page.setViewportSize({ width, height: 812 });
+  const look = await page.evaluate(() => ({
+    rows: document.querySelectorAll('.os-row').length,
+    over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    small: [...document.querySelectorAll('#onsitePanel button, #onsitePanel select, .att-mode button')].filter(b => b.offsetHeight && b.offsetHeight < 40).slice(0, 3).map(b => `${b.textContent.slice(0, 12)} ${b.offsetHeight}`),
+    split: [...document.querySelectorAll('#onsitePanel button')].filter(b => b.offsetHeight > b.offsetWidth * 1.6).map(b => b.textContent),
+    cut: [...document.querySelectorAll('.os-card, .os-row > *, .os-btn, .os-bar')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length,
+  }));
+  ok(`온라인 → 현장: ${width}px 에서 넘치지 않고 단추가 손가락에 맞는다`, look.rows > 90 && look.over <= 1 && !look.cut && !look.small.length && !look.split.length, JSON.stringify(look));
+}
+await page.setViewportSize({ width: 375, height: 812 });
+await page.screenshot({ path: `${SHOT}/dg-mobile-onsite.png` });
+
 await browser.close();
 server.close();
 

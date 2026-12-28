@@ -35,6 +35,7 @@ let sheetHw = [];
 // 김밥 탭을 GAS 가 못 읽은 상황을 흉내 낸다 (2026-10 실제로 난 일 — id 머리글이
 // 6행으로 밀렸다). null 이면 예전처럼 김밥 필드를 아예 안 준다.
 let lunchUnreadReason = null;
+let sheetOnsite;              // GAS v38 의 '현장참석' 탭. undefined 면 옛 GAS (필드가 없다)
 // 회차를 어떤 꼴로 주는지 — GAS 판마다 다르다. 정리가 셋 다 견뎌야 한다.
 //   'sessions'     v19+ (연도까지 확정)
 //   'sessionDates' v18 이하 (MM/DD 만)
@@ -52,6 +53,7 @@ const gas = createServer((req, res) => {
     success: true, version: 29, data,
     cohortHint: COHORT, locationMap: {}, teamLinkMap: {},
     homework: sheetHw,
+    ...(sheetOnsite ? { onsite: sheetOnsite } : {}),
     ...(lunchUnreadReason ? { lunchDates: [], lunchReason: lunchUnreadReason } : {}),
   };
   if (sessionShape === 'sessions') {
@@ -78,6 +80,8 @@ let lunchDeletes = 0;         // dg_lunch 정리가 지운 요청 수
 let syncLogRows = [];         // dg_sync_log 에 남긴 줄
 let deleted = [];             // 지운 것 (검증용)
 let purgeReads = 0;
+const onsite = { dg_onsite_members: [], dg_onsite: [] };   // 온라인 성도의 현장참석 두 표
+let onsiteTables = true;      // false 면 아직 dg_onsite.sql 을 안 돌린 DB
 
 const body = (req) => new Promise(r => {
   let s = ''; req.on('data', d => { s += d; }); req.on('end', () => r(s));
@@ -155,6 +159,20 @@ const db = createServer(async (req, res) => {
     if (req.method === 'POST') { lunchWrites.push(JSON.parse(await body(req))); return send([]); }
     if (req.method === 'DELETE') { lunchDeletes++; return send([]); }
     return send([{ member_id: 'u1' }]);          // 지울 거리가 있는 척한다
+  }
+  if (table in onsite) {
+    if (!onsiteTables) return send({ code: 'PGRST205', message: `Could not find the table 'public.${table}'` }, 404);
+    const eq = (k) => (url.searchParams.get(k) || '').replace('eq.', '');
+    const same = (a, b) => a.member_id === b.member_id && (a.session_date || '') === (b.session_date || '');
+    if (req.method === 'POST') {
+      for (const r of JSON.parse(await body(req))) onsite[table] = [...onsite[table].filter(x => !same(x, r)), r];
+      return send([]);
+    }
+    if (req.method === 'DELETE') {
+      onsite[table] = onsite[table].filter(x => !same(x, { member_id: eq('member_id'), session_date: eq('session_date') }));
+      return send([]);
+    }
+    return send(onsite[table]);
   }
   if (table === 'dg_sync_log' && req.method === 'POST') {
     syncLogRows.push(JSON.parse(await body(req)));
@@ -381,17 +399,50 @@ ok('8. 김밥 필드가 아예 없는 옛 GAS 는 따로 안내한다',
    (oldGas.out.match(/.*김밥 건너뜀.*/) || [''])[0].trim());
 
 // ==========================================================================
-// 9. 명단이 비어 있으면 아무것도 쓰지 않는다
+// 9. '현장참석' 탭 — 손으로 고친 것이 앱에 들어온다. 못 읽으면 지우지 않는다
+// ==========================================================================
+{
+  const seed = () => {
+    onsite.dg_onsite_members = [{ member_id: 'u1', onsite_team: 'C3' }, { member_id: 'u2', onsite_team: 'C5' }, { member_id: 'gone', onsite_team: 'C5' }];
+    onsite.dg_onsite = [{ member_id: 'u1', session_date: DATES[0], onsite_team: 'C3', state: 'came' }, { member_id: 'u1', session_date: DATES[1], onsite_team: 'C3', state: 'came' },
+      { member_id: 'u1', session_date: '2026-05-03', onsite_team: 'C3', state: 'came' }, { member_id: 'gone', session_date: DATES[0], onsite_team: 'C5', state: 'came' }];
+  };
+  const shot = () => JSON.stringify([onsite.dg_onsite_members, onsite.dg_onsite].map(t => t.map(r => [r.member_id, r.session_date, r.onsite_team, r.state].join()).sort()));
+  const came = (team, state = 'came') => ({ team, state });
+  const tab = { dates: DATES, unknown: 0, byId: {
+    '김조장1001': { team: 'C3', records: { [DATES[0]]: came('C3'), [DATES[2]]: came('1-2', 'planned') } },     // 두 번째 주를 손으로 지웠다
+    '이조원2002': { team: '', records: {} },                                                               // 현장조를 지웠다
+    '모르는이0000': { team: 'C3', records: { [DATES[0]]: came('C3') } } } };
+  seed(); sheetOnsite = tab;
+  let r = await run();
+  ok('9. 현장참석: 탭에서 고친 것 · 지운 것이 그대로 들어온다', r.status === 0 && shot() === JSON.stringify([
+    ['gone,,C5,', 'u1,,C3,'], [`gone,${DATES[0]},C5,came`, 'u1,2026-05-03,C3,came', `u1,${DATES[0]},C3,came`, `u1,${DATES[2]},1-2,planned`]]), shot());
+  ok('9. 현장참석: 내려간 사람 · 탭에 없는 날짜의 기록은 남긴다', onsite.dg_onsite.some(x => x.member_id === 'gone') && onsite.dg_onsite.some(x => x.session_date === '2026-05-03'));
+  ok('9. 현장참석: 로그에 실명을 안 적는다', /현장조 1명 · 기록 2건/.test(r.out) && !/김조장|이조원|모르는이/.test(r.out), r.out.match(/dg_onsite[\s\S]{0,160}/)?.[0]);
+  for (const [what, value, want] of [['옛 GAS 가 안 준다', undefined, null], ['탭이 아직 없다', { reason: 'no-sheet' }, null], ['머리글을 못 읽었다', { reason: 'no-header' }, /'현장참석' 탭을 못 읽었습니다/], ['날짜를 못 읽었다', { reason: 'no-dates' }, /날짜 머리글을 하나도/],
+    ['조 이름을 잘못 적었다', { dates: DATES, unknown: 2, byId: {} }, /명단에 없는 조 이름이 2칸/]]) {
+    seed(); const was = shot(); sheetOnsite = value;
+    r = await run();
+    ok(`9. 현장참석: ${what} — 아무것도 안 지운다`, r.status === 0 && shot() === was && (want ? want.test(r.out.split('✅ 동기화 완료')[0].split('\n').slice(-6).join('\n')) : !/현장참석/.test(r.out)), (r.out.match(/.*현장참석.*/) || [''])[0]);
+  }
+  sheetOnsite = tab; onsiteTables = false;
+  r = await run();
+  ok('9. 현장참석: 표가 없으면 무엇을 실행할지 알리고 나머지는 끝낸다', r.status === 0 && /dg_onsite\.sql/.test(r.out) && /✅ 동기화 완료/.test(r.out));
+  onsiteTables = true; sheetOnsite = undefined;
+}
+
+// ==========================================================================
+// 10. 명단이 비어 있으면 아무것도 쓰지 않는다
 //
 // 표식(A1)을 둔 채 시트를 비우면 '명단 0명' 이 온다. 그대로 가면 이번 기수가 모두 내려가고
 // 김밥이 지워진다.
 // ==========================================================================
 rosterEmpty = true;
 dbWrites = 0;
-const r9 = await run(['--allow-purge']);
-ok('9. 명단이 비었으면 멈춘다 (--allow-purge 여도)', r9.status === 1, `종료코드 ${r9.status}`);
-ok('9. DB 에 아무것도 쓰지 않는다', dbWrites === 0, `${dbWrites}번`);
-ok('9. 왜 멈췄고 무엇을 할지 말한다', /명단이 비어 있습니다/.test(r9.out) && /새 기수 시작/.test(r9.out));
+const r10 = await run(['--allow-purge']);
+ok('10. 명단이 비었으면 멈춘다 (--allow-purge 여도)', r10.status === 1, `종료코드 ${r10.status}`);
+ok('10. DB 에 아무것도 쓰지 않는다', dbWrites === 0, `${dbWrites}번`);
+ok('10. 왜 멈췄고 무엇을 할지 말한다', /명단이 비어 있습니다/.test(r10.out) && /새 기수 시작/.test(r10.out));
 
 gas.close();
 db.close();

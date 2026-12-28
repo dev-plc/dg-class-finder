@@ -24,6 +24,15 @@ console.log(`서버: ${BASE}`);
 
 const { ok, done } = makeReporter('Service Worker');
 
+// 조회 화면이 쓰는 파일이 미리 받는 목록에 다 있는가. 하나라도 빠지면 오프라인에서 첫 화면이 안 뜬다.
+{
+  const text = (f) => readFileSync(join(ROOT, f), 'utf8');
+  const need = new Set(['script.js']);
+  for (const f of need) for (const m of text(f).matchAll(/from '(\.[^'?]+)/g)) need.add(join(f, '..', m[1]));
+  const lost = [...need].filter(f => !text('sw.js').includes(`'./${f}?v=`));
+  ok('조회 화면의 파일이 모두 미리 받는 목록에 있다', need.size > 3 && !lost.length, `${need.size}개${lost.length ? ' · 빠짐 ' + lost.join() : ''}`);
+}
+
 const browser = await launch();
 
 // ---------------------------------------------------------------------------

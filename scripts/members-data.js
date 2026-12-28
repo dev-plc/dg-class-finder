@@ -19,8 +19,8 @@
 // 고친 칸은 저장할 때 GAS 가 '본 값(seen)' 과 견주어 지킨다 (saveAttendance).
 
 // import 에 붙은 ?v= 는 캐시 무효화용이다. 이 파일들을 고치면 번호를 함께 올린다.
-import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=144';
-import { getAdminToken } from './admin-auth.js?v=144';
+import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=145';
+import { getAdminToken } from './admin-auth.js?v=145';
 
 export const MODULE_VERSION = 'dg members-data v2 (Supabase 조회·출석 읽기 + GAS 출석 쓰기)';
 
@@ -324,7 +324,9 @@ function applyLookupBundle(bundle, cred) {
       homework: bundle.homework || [],
       team: bundle.team ? { lunch: bundle.team.lunch || [], homework: bundle.team.homework || [],
                             // 김밥 신청을 받는 동안에만 온다 (dg_lunch_request.sql). 아니면 null.
-                            lunchRequest: bundle.team.lunch_request || null } : null,
+                            lunchRequest: bundle.team.lunch_request || null,
+                            // 온라인 성도의 현장참석 (dg_onsite.sql). 그 SQL 을 아직 안 넣었으면 null.
+                            onsite: bundle.team.onsite || null } : null,
     },
   });
   // 보고 있던 회차가 있으면 그 회차 값으로 맞춘다 (없으면 ensureSession 이 정한다).
@@ -1584,6 +1586,172 @@ export async function getSheetLunch(dates) {
     out.get(r.member_id).push(r.session_date);
   }
   return out;
+}
+
+// ============================================================================
+// 온라인 성도의 현장참석 (v145) — supabase/dg_onsite.sql · GAS v38 action:'onsite'
+//
+// 원본은 시트의 '현장참석' 탭이다. 규칙은 docs/RULES.md '온라인 성도의 현장참석'.
+// 김밥 신청과는 잇지 않는다.
+// ============================================================================
+
+/** 온라인 조의 사람인가 — 장소가 '온라인'. (오프라인 · 온라인DG 같은 다른 글자는 아니다) */
+export const isOnlineMember = (m) => String(m?.location || '').trim() === '온라인';
+
+const byDate = (rows) => new Map((rows || []).map(r => [r.session_date, { team: r.onsite_team || '', state: r.state }]));
+
+/**
+ * 조장 화면 — 온라인에서 올 수 있는 분(guests)과, 우리 조원의 현장 기록(own).
+ * 조장이 아니거나 서버가 아직 모르면 null.
+ *
+ * guests 는 현장조가 우리 조인 분과, 현장조는 다른 조인데 어느 주에 우리 조로 온 분이다.
+ * 앞의 분은 늘, 뒤의 분은 그 주에만 보인다 — 화면이 onsite(정해 둔 현장조)로 가른다.
+ *
+ * @returns {{ canAdd: boolean,
+ *             guests: Array<{ id, name, phone, team, onsite, records: Map(날짜 → { team, state }) }>,
+ *             own: Map(uuid → Map(날짜 → { team, state })) } | null}
+ *   canAdd 는 명단에 없는 분을 찾아 더할 수 있는가 (온라인 조의 조장은 아니다)
+ *   state 는 'came'(현장 참석) · 'planned'(사전 배정)
+ */
+export function getTeamOnsite() {
+  const o = state.lookup?.team?.onsite;
+  if (!isPublic() || !o) return null;
+  const own = new Map();
+  for (const r of o.own || []) {
+    if (!own.has(r.member_id)) own.set(r.member_id, new Map());
+    own.get(r.member_id).set(r.session_date, { team: r.onsite_team || '', state: r.state });
+  }
+  return {
+    canAdd: !!o.can_add,
+    guests: (o.guests || []).map(g => ({
+      id: g.id, name: g.name, phone: g.phone || '', team: g.team || '', onsite: g.onsite_team || '', records: byDate(g.records),
+    })),
+    own,
+  };
+}
+
+/**
+ * 조장 화면 — 온라인 성도를 이름으로 찾는다. **두 글자부터, 맞는 분만** 온다 (서버가 조장인지 확인한다).
+ * 뒤 4자리는 안 온다.
+ *
+ * @param {string} query  이름. 같은 온라인 조에 같은 이름이 둘이면 뒤 4자리까지 붙여야 한 분이 나온다
+ * @returns {Promise<Array<{ id, name, team, onsite, week: { team, state } | null, same: number }>>}
+ *   onsite 정해 둔 현장조 · week 그 주(session)의 기록
+ *   same 이 0 이 아니면 같은 조에 같은 이름이 그만큼 있다는 줄이다 — id 가 없어 고를 수 없다
+ */
+export async function findOnsite(query, session) {
+  let r;
+  try {
+    r = await sbRpc('dg_onsite_find', {
+      p_name: state.lookup?.name || '', p_phone: state.lookup?.phone || '', p_query: query, p_session: session,
+    });
+  } catch (err) {
+    console.log('온라인 성도 찾기 실패:', err);
+    throw new Error('찾지 못했습니다. 잠시 후 다시 시도해 주세요.');
+  }
+  if (r?.limited) throw new Error('잠시 뒤에 다시 찾아 주세요.');
+  return (r?.people || []).map(p => ({
+    id: p.id || '', name: p.name, team: p.team || '', onsite: p.onsite_team || '', same: p.same || 0,
+    week: p.week ? { team: p.week.onsite_team || '', state: p.week.state } : null,
+  }));
+}
+
+/**
+ * 관리자 — 정해 둔 현장조와 기록 전부.
+ * @returns {Promise<{ teams: Map(uuid → 현장조), records: Map(uuid → Map(날짜 → { team, state })) }>}
+ */
+export async function getOnsiteAdmin() {
+  const at = `&cohort_id=eq.${encodeURIComponent(state.cohortId)}`;
+  let people, rows;
+  try {
+    [people, rows] = await Promise.all([
+      sbSelect(`dg_onsite_members?select=member_id,onsite_team${at}&order=member_id`),
+      sbSelect(`dg_onsite?select=member_id,session_date,onsite_team,state${at}&order=member_id,session_date`),
+    ]);
+  } catch (err) {
+    console.log('현장참석 조회 실패:', err);
+    throw new Error(/PGRST205|42P01|\(404\)/.test(err.message)
+      ? '현장참석 표가 아직 없습니다 — supabase/dg_onsite.sql 을 실행했는지 확인하세요.'
+      : /\(40[13]\)/.test(err.message) ? '관리자 로그인이 만료됐습니다. 다시 로그인해 주세요.'
+        : '서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+  }
+  const records = new Map();
+  for (const r of rows) {
+    if (!records.has(r.member_id)) records.set(r.member_id, new Map());
+    records.get(r.member_id).set(r.session_date, { team: r.onsite_team || '', state: r.state });
+  }
+  return { teams: new Map(people.filter(p => p.onsite_team).map(p => [p.member_id, p.onsite_team])), records };
+}
+
+/**
+ * 현장참석 저장. 조장이면 온라인 성도의 '현장 참석' 만, 관리자면 현장조 · 사전 배정까지 (GAS 가 확인한다).
+ *
+ * ⚠️ 김밥과 같은 까닭으로 목록을 `batch` 라고 부르지 않는다 (saveLunch 머리말).
+ *
+ * @param {string} session  'YYYY-MM-DD'
+ * @param {Array<{ id, name, phone?, team?, state?: 'came'|'planned'|'', onsite?: string }>} people
+ *   state 를 안 주면 그 주 기록은 그대로, onsite 를 안 주면 현장조는 그대로.
+ *   **찾아서 더한 분은 뒤 4자리를 모른다.** phone 이 없으면 고유 번호(id)로 보낸다 — 이름과 조로 보내면
+ *   같은 조의 동명이인에게 적힐 수 있다.
+ * @returns {Promise<{ saved: number, missing: string[], kept: Array<{ name, status }>, taken: Array<{ name, team }> }>}
+ *   kept  — 출석 칸에 다른 표기(과제 · 돌봄 …)가 있어 O 를 안 넣은 분
+ *   taken — 그새 다른 조에서 체크해 저장하지 않은 분
+ */
+export async function saveOnsite(session, people) {
+  const token = await adminTokenOrNull();
+  const by = isPublic() && state.lookup
+    ? { name: state.lookup.name, phone: state.lookup.phone } : null;
+  const res = await fetch(GAS_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'onsite', session,
+      people: people.map(({ id, name, phone, state: st, onsite }) => ({
+        name, ...(phone ? { phone } : { uuid: id }), ...(st !== undefined ? { state: st } : {}), ...(onsite !== undefined ? { onsite } : {}),
+      })),
+      ...(by ? { by } : {}), ...(token ? { token } : {}),
+    }),
+  });
+  const result = await res.json();
+  if (!result.success) {
+    const err = new Error(!(result.version >= 38)
+      ? '스크립트가 아직 옛 버전입니다. 관리자에게 알려 주세요 (doGet.js v38 재배포).'
+      : gasFailureMessage(result, '현장참석을 저장하지 못했습니다.'));
+    err.code = result.code || '';
+    throw err;
+  }
+
+  // 답은 보낸 차례(i)마다 { i, phone, onsite: 현장조, state, team: 이 주에 간 조, status: 출석 칸, kept, taken }.
+  // 받아 둔 묶음과 출석 값을 맞춘다 — 다시 조회하기 전에 화면이 옛 값으로 돌아가지 않게.
+  const kept = [], taken = [];
+  const box = state.lookup?.team?.onsite;
+  const mine = state.members.find(m => m._uuid === state.lookup?.selfId)?.team || '';
+  for (const r of result.people || []) {
+    const p = people[r.i];
+    if (!p) continue;
+    const who = `${p.name}(${p.phone || r.phone || p.team || ''})`;     // 동명이인이 있어도 누구인지 보이게
+    if (r.taken) { taken.push({ name: who, team: r.taken }); continue; }
+    if (r.kept) kept.push({ name: who, status: r.status });
+    const m = state.members.find(x => x._uuid === p.id);
+    if (m && p.state !== undefined) {
+      m.attendanceByDate = m.attendanceByDate || {};
+      m.attendanceByDate[session] = r.status ?? '';
+      if (session === state.session) m.attendance = r.status ?? '';
+    }
+    if (isPublic() && box) {
+      box.guests = box.guests || [];
+      let g = box.guests.find(x => x.id === p.id);
+      if (!g) box.guests.push(g = { id: p.id, name: p.name, phone: r.phone || '', team: p.team || '', records: [] });
+      g.onsite_team = r.onsite || '';
+      g.records = (g.records || []).filter(x => x.session_date !== session)
+        .concat(r.state ? [{ session_date: session, onsite_team: r.team, state: r.state }] : []);
+      // 체크를 풀어 우리 조와 이을 것이 없어진 분은 뺀다 (다시 조회해도 서버가 안 준다).
+      if (g.onsite_team !== mine && !g.records.some(x => x.onsite_team === mine)) box.guests = box.guests.filter(x => x !== g);
+    }
+  }
+  // 관리자 화면은 결석 현황 · 종이 출석부도 이 값을 쓴다. 다시 읽게 한다.
+  if (!isPublic()) notify({ type: 'refresh' });
+  return { saved: result.saved || 0, missing: (result.missing || []).map(String), kept, taken };
 }
 
 /**
