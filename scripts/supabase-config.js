@@ -102,6 +102,7 @@ export async function sbSelect(path) {
  *   · dg_admin_member_extras — 관리자 토큰으로. 나이 · 담당교역자 (supabase/dg_admin.sql)
  *   · dg_lookup              — 토큰 없이. 이름+뒤 4자리를 함수가 확인한다 (supabase/dg_lookup.sql)
  *   · dg_lunch_*             — 관리자 토큰으로. 김밥 신청 기간 · 메모 (supabase/dg_lunch_request.sql)
+ *   · dg_print_memo*         — 관리자 토큰으로. 출석부 메모 (supabase/dg_print_memo.sql)
  */
 export async function sbRpc(name, args, token) {
   const res = await fetch(`${REST}/rpc/${name}`, {

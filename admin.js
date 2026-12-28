@@ -16,16 +16,19 @@
 // 쓰기는 DB 로 곧장 가지 않는다. 출결의 원본은 시트이고, 바뀐 사람만 모아
 // GAS 로 보내면 GAS 가 시트에 쓴 뒤 DB 에 밀어넣는다 (members-data.js 참고).
 import {
+    addPrintMemos,
     adminExtrasStatus,
     setDataMode,
     knowsCohort,
     compareMemberOrder,
+    editPrintMemo,
     ensureLoaded,
     getAttendanceHistory,
     getMembers,
     getMyAttendance,
     getMyHomework,
     getOnsiteAdmin,
+    getPrintMemos,
     getSessions,
     getLastSync,
     getTeamExtras,
@@ -48,15 +51,15 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=147';
+} from './scripts/members-data.js?v=149';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=147';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=149';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=147';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=147';
-import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=147';
-import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=147';
+import { matches as hangulMatches } from './scripts/hangul.js?v=149';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=149';
+import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=149';
+import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=149';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -2815,6 +2818,10 @@ document.getElementById('prPrintBtn')?.addEventListener('click', () => {
     if (!prPreview) return;
     const live = prPreview.querySelectorAll('.pr-sheet:not(.pr-skip)').length;
     if (!live) { alert('출력할 장이 없습니다. 최소 한 조는 선택해 주세요.'); return; }
+    // 메모가 빠진 채로 뽑고는 모를 수 있다
+    if (prMemoFail && !confirm(prMemoLoaded
+        ? `메모를 새로 확인하지 못했습니다.\n${prMemoFail}\n\n지금 화면에 보이는 메모로 인쇄할까요?`
+        : `메모를 못 불러왔습니다.\n${prMemoFail}\n\n메모 없이 인쇄할까요?`)) return;
     // 장 나누기는 CSS 가 한다 (admin.css 의 '앞에서 끊기' 규칙).
     // 여기서 마지막 장에 표시를 달던 때가 있었는데, Ctrl+P 로 인쇄하면
     // 그 표시가 없어서 빈 종이가 딸려 나왔다 — 버튼을 거쳐야만 맞는 규칙은
@@ -2831,18 +2838,26 @@ document.getElementById('prPrintBtn')?.addEventListener('click', () => {
 // 한 조에 메모가 여럿 들어갈 수 있다 — 목록 차례대로 쌓인다. 같은 글 · 같은 곳을 또 추가하면
 // 새로 만들지 않고 그 메모에 조를 더한다.
 //
-// **주차별로 기억한다** (사용자 결정 2026-12). 이 브라우저(localStorage)에만 남는다 — 명단이 아니라
-// 조 이름과 사람이 적은 몇 줄이다. 최근 주차 PR_MEMO_KEEP 개만 둔다.
+// **주차별로 기억한다** (사용자 결정 2026-12). 원본은 DB 다 (v148 · supabase/dg_print_memo.sql) — 관리자가
+// 어느 기기에서 열어도 같은 메모가 보인다. 화면은 받은 목록(prMemoStore)만 그리고, 고치는 일은 모두
+// prMemoSave 를 지난다: 서버가 돌려준 목록으로 통째로 갈아 끼운다. 그래서 다른 기기에서 고친 것도 같이 온다.
 // '지난 주차 메모 가져오기' 로 앞 주차의 목록을 이번 주차에 옮겨 쓸 수 있다.
 //
 // v1(v139)은 { 날짜: { 조: { text, place } } } 였다. 처음 읽을 때 같은 글 · 같은 곳끼리 묶어 v2 로 옮긴다.
-const PR_MEMO_KEY = 'dg_admin_print_memo_v2';
+const PR_MEMO_KEY = 'dg_admin_print_memo_v2';         // v147 까지 메모를 두던 곳. 처음 한 번 DB 로 옮긴다
 const PR_MEMO_KEY_V1 = 'dg_admin_print_memo_v1';
-const PR_MEMO_KEEP = 12;
+const PR_MEMO_MOVED_KEY = 'dg_admin_print_memo_moved';  // 옮긴 때. 원본은 이때부터 PR_MEMO_MOVED_DAYS 일 둔다
+const PR_MEMO_MOVED_DAYS = 30;
 const PR_MEMO_MAX = 300;
 let prMemoStore = {};      // { 'YYYY-MM-DD': [ { id, text, place, teams: [조이름] } ] }
 let prMemoSel = null;      // 쓰는 칸에서 고른 조 (Set). null = 아직 안 골랐다 → 전체
 let prMemoEditing = null;  // 고치는 중인 메모 id. null = 새 메모
+let prMemoLoaded = false;  // 한 번이라도 받아 왔는가
+let prMemoFail = '';       // 마지막으로 받아 오지 못한 까닭. '' = 받아 왔다
+let prMemoLoading = null;  // 받아 오는 중 (Promise) — 여러 곳에서 불러도 한 번만 묻는다
+let prMemoBusy = false;    // 저장하는 중
+let prMemoSaves = 0;       // 저장한 횟수 — 저장보다 먼저 물은 답은 옛 목록이라 버린다
+let prMemoNote = null;     // 메모 버튼 옆에 보일 한 줄 { text, bad } (브라우저 메모를 옮겼다 · 못 옮겼다)
 
 const prMemoPanel = document.getElementById('prMemoPanel');
 const prMemoToggle = document.getElementById('prMemoToggleBtn');
@@ -2858,6 +2873,7 @@ const prMemoCancelBtn = document.getElementById('prMemoCancelBtn');
 const prMemoPickBtn = document.getElementById('prMemoPickBtn');
 const prMemoPicks = document.getElementById('prMemoPicks');
 let prMemoMsg = '';        // 방금 한 일 — 글을 다시 쓰기 시작하면 지운다
+let prMemoMsgBad = false;  // 그 일이 안 됐는가
 
 const prMemoPlaceName = (place) => place === 'leader' ? '조장 줄' : '특이사항';
 const prMemoNewId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -2884,37 +2900,126 @@ function prMemoFromV1(day) {
     return [...groups.values()];
 }
 
-function prLoadMemos() {
-    prMemoStore = {};
+/** 이 브라우저에 남은 옛 메모 → 서버에 보낼 모양 */
+function prBrowserMemos() {
+    const read = (key) => {
+        try {
+            const v = JSON.parse(localStorage.getItem(key) || 'null');
+            return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+        } catch { return null; }
+    };
+    const v2 = read(PR_MEMO_KEY), v1 = v2 ? null : read(PR_MEMO_KEY_V1);
+    return Object.entries(v2 || v1 || {})
+        .filter(([date]) => /^\d{4}-\d{2}-\d{2}$/.test(date))
+        .flatMap(([date, day]) => prMemoClean(v2 ? day : prMemoFromV1(day)).map(m => ({ ...m, date })));
+}
+
+/**
+ * 이 브라우저에 있던 메모를 처음 한 번 DB 로 옮긴다.
+ *
+ * 돌려받은 목록에 **다 있는지 본 뒤에만** '옮김' 표시를 한다. 못 옮겼으면 다음에 열 때 또 해 본다 —
+ * 같은 글은 서버가 합치므로 두 번 넣어도 겹치지 않는다. 원본은 한동안 그대로 둔다 (앱을 되돌릴 때를 위해).
+ * @returns 옮긴 뒤의 목록. 옮길 것이 없으면 null
+ */
+async function prMoveBrowserMemos() {
     try {
-        const v2 = JSON.parse(localStorage.getItem(PR_MEMO_KEY) || 'null');
-        if (v2 && typeof v2 === 'object' && !Array.isArray(v2)) {
-            for (const [d, list] of Object.entries(v2)) prMemoStore[d] = prMemoClean(list);
-            return;
+        const moved = localStorage.getItem(PR_MEMO_MOVED_KEY);
+        if (moved) {
+            if (Date.now() - Date.parse(moved) > PR_MEMO_MOVED_DAYS * 86400000) {
+                [PR_MEMO_KEY, PR_MEMO_KEY_V1, PR_MEMO_MOVED_KEY].forEach(k => localStorage.removeItem(k));
+            }
+            return null;
         }
-        const v1 = JSON.parse(localStorage.getItem(PR_MEMO_KEY_V1) || 'null');
-        if (v1 && typeof v1 === 'object' && !Array.isArray(v1)) {
-            for (const [d, day] of Object.entries(v1)) prMemoStore[d] = prMemoClean(prMemoFromV1(day));
-            prSaveMemos();
-            localStorage.removeItem(PR_MEMO_KEY_V1);
-        }
-    } catch { prMemoStore = {}; }
+    } catch { return null; }
+    const mine = prBrowserMemos();
+    if (!mine.length) return null;
+    try {
+        const rows = await addPrintMemos(mine);
+        const all = mine.every(m => rows.some(r => r.date === m.date && r.place === m.place && r.text === m.text
+            && m.teams.every(t => r.teams.includes(t))));
+        if (!all) throw new Error('옮긴 메모가 목록에 다 없습니다.');
+        localStorage.setItem(PR_MEMO_MOVED_KEY, new Date().toISOString());
+        prMemoNote = { text: `이 브라우저에 있던 메모 ${mine.length}개를 옮겼습니다` };
+        return rows;
+    } catch (err) {
+        console.log('브라우저 메모를 못 옮겼습니다:', err);
+        prMemoNote = { text: `이 브라우저에 있던 메모 ${mine.length}개를 아직 못 옮겼습니다`, bad: true };
+        return null;
+    }
 }
 
-function prSaveMemos() {
-    const dates = Object.keys(prMemoStore)
-        .filter(d => (prMemoStore[d] || []).length)
-        .sort().slice(-PR_MEMO_KEEP);
-    const out = {};
-    for (const d of dates) out[d] = prMemoStore[d];
-    prMemoStore = out;
-    try { localStorage.setItem(PR_MEMO_KEY, JSON.stringify(out)); } catch { /* 저장 못 해도 화면은 된다 */ }
+/** 서버가 준 목록으로 갈아 끼운다. dropped = 지금 이 화면에서 지운 메모 */
+function prTakeMemos(rows, dropped = null) {
+    const store = {};
+    for (const r of Array.isArray(rows) ? rows : []) (store[r.date] = store[r.date] || []).push(...prMemoClean([r]));
+    prMemoStore = store;
+    prMemoLoaded = true;
+    prMemoFail = '';
+    if (!prMemoEditing || Object.values(store).some(list => list.some(m => m.id === prMemoEditing))) return;
+    if (prMemoEditing === dropped) { prMemoResetEditor(); return; }
+    // 고치던 메모를 다른 기기에서 지웠다. 쓰던 글은 두고 새 메모로 돌린다
+    prMemoEditing = null;
+    prMemoSay("고치던 메모를 다른 기기에서 지웠습니다. '메모 추가' 를 누르면 새로 들어갑니다.", true);
 }
 
-/** 이번 주차의 메모 목록 (고치면 저장소가 바뀐다) */
+/** DB 에서 메모를 받아 온다. 못 받아도 던지지 않는다 — 출석부는 나와야 한다 (까닭은 prMemoFail 에). */
+function prLoadMemos() {
+    if (prMemoLoading) return prMemoLoading;
+    const saves = prMemoSaves;
+    const mine = prMemoLoading = (async () => {
+        try {
+            const rows = await getPrintMemos();
+            const moved = await prMoveBrowserMemos();
+            if (saves === prMemoSaves) prTakeMemos(moved || rows);
+        } catch (err) {
+            if (saves === prMemoSaves) prMemoFail = err.message;
+        } finally {
+            if (prMemoLoading === mine) prMemoLoading = null;
+        }
+    })();
+    return mine;
+}
+
+/** 다른 기기에서 고친 것이 있는지 본다. 달라졌을 때만 다시 그린다 — 쓰던 글은 건드리지 않는다. */
+async function prRefreshMemos() {
+    if (!prReady || prLoading || prMemoBusy) return;
+    const before = JSON.stringify(prMemoStore);
+    await prLoadMemos();
+    if (prLoading) return;                       // 그사이 주차를 바꿨다 — 그쪽이 그린다
+    if (JSON.stringify(prMemoStore) !== before) renderPrPreview();
+    else renderPrMemoPanel();
+}
+
+/**
+ * 메모를 고치는 일은 모두 여기를 지난다. 서버가 돌려준 목록을 받은 뒤에야 화면이 바뀐다.
+ * 안 되면 쓰던 글 · 고른 조를 그대로 두고 까닭을 보인다.
+ * @returns {Promise<boolean>} 저장됐는가
+ */
+async function prMemoSave(work, dropped = null) {
+    if (prMemoBusy) return false;
+    prMemoBusy = true;
+    prMemoSaves++;
+    prMemoLoading = null;                        // 그전에 물은 답은 버린다
+    prMemoSay(dropped ? '지우는 중…' : '저장 중…');
+    renderPrMemoPanel();
+    try {
+        prTakeMemos(await work(), dropped);
+        prMemoSaves++;                           // 저장하는 동안 물은 답도 옛것일 수 있다
+        prMemoLoading = null;
+        prMemoBusy = false;
+        return true;
+    } catch (err) {
+        prMemoBusy = false;
+        prMemoSay(`${dropped ? '지우지' : '저장하지'} 못했습니다. ${err.message}`, true);
+        renderPrMemoPanel();
+        if (err.code === 'P0001') prRefreshMemos();      // 목록이 옛것이라 거절됐을 수 있다
+        return false;
+    }
+}
+
+/** 이번 주차의 메모 목록 (읽기만 — 고칠 때는 prMemoSave) */
 function prMemosNow() {
-    if (!prSessionDate) return [];
-    return prMemoStore[prSessionDate] || (prMemoStore[prSessionDate] = []);
+    return prMemoStore[prSessionDate] || [];
 }
 
 /** 그 조에 든 이번 주차 메모들 (목록 차례). */
@@ -2975,27 +3080,31 @@ function prMemoGrow() {
     prMemoText.style.height = Math.min(prMemoText.scrollHeight + 2, 140) + 'px';
 }
 
-/** 추가 버튼 옆 한 줄 — 방금 한 일 → 고치는 중 → 조장 줄 안내 → 어디에 저장되는가 */
+/** 추가 버튼 옆 한 줄 — 방금 한 일 → 고치는 중 → 조장 줄 안내 → 누가 같이 보는가 */
 function renderPrMemoStatus() {
     if (!prMemoStatus) return;
-    // 메모는 localStorage 에만 있다. 말해 두지 않으면 다른 컴퓨터에서 메모가 사라진 것으로 보인다
+    // 다른 관리자도 같은 목록을 보고 고친다. 말해 두지 않으면 혼자 보는 메모인 줄 안다
     const text = prMemoMsg
         || (prMemoEditing ? '고치는 중 · 저장하면 고른 조가 함께 바뀝니다'
             : prMemoPlace() === 'leader' ? '조장이 없으면 부조장 줄, 둘 다 없으면 특이사항'
-            : '이 브라우저에만 저장됩니다');
+            : '관리자 화면 어디서나 같은 메모입니다');
     if (prMemoStatus.textContent !== text) prMemoStatus.textContent = text;
     prMemoStatus.classList.toggle('said', !!prMemoMsg);
+    prMemoStatus.classList.toggle('bad', !!prMemoMsg && prMemoMsgBad);
 }
 
 function renderPrMemoPanel() {
-    const now = prSessionDate ? (prMemoStore[prSessionDate] || []) : [];
+    const now = prMemosNow();
     const teamsWith = new Set(now.flatMap(m => m.teams));
     const countEl = document.getElementById('prMemoCount');
     const open = !!prMemoPanel && !prMemoPanel.hidden;
     // 접으면 쓰던 글이 안 보인다. '추가' 를 안 누르고 닫고는 들어간 줄 알면 안 된다
     const draft = !open && !!prMemoText?.value.trim();
     if (countEl) countEl.innerHTML = (now.length ? `메모 ${now.length}개<span class="pr-memo-count-teams"> · ${teamsWith.size}개 조</span>` : '')
-        + (draft ? `<b class="pr-memo-draft">${prMemoEditing ? '저장' : '추가'} 안 한 글 있음</b>` : '');
+        + (draft ? `<b class="pr-memo-draft">${prMemoEditing ? '저장' : '추가'} 안 한 글 있음</b>` : '')
+        + (prMemoFail ? `<b class="pr-memo-fail" title="${attEsc(prMemoFail)}">${prMemoLoaded ? '메모를 새로 확인하지 못했습니다' : '메모를 못 불러왔습니다'}
+            <button type="button" data-memo-retry>다시</button></b>`
+            : prMemoNote ? `<b class="pr-memo-note${prMemoNote.bad ? ' bad' : ''}">${attEsc(prMemoNote.text)}</b>` : '');
     // 메모를 쓰는 동안은 김밥 · 과제 집계 줄을 접는다 — 닫으면 돌아온다 (admin.css .memo-open)
     prMemoPanel?.closest('.pr-controls')?.classList.toggle('memo-open', open);
     if (prMemoToggle) {
@@ -3050,7 +3159,12 @@ function renderPrMemoPanel() {
     // 쓰는 칸
     const editing = prMemoEditing ? now.find(m => m.id === prMemoEditing) : null;
     document.getElementById('prMemoEditor')?.classList.toggle('editing', !!editing);
-    if (prMemoApplyBtn) prMemoApplyBtn.textContent = editing ? '고친 내용 저장' : '메모 추가';
+    if (prMemoApplyBtn) {
+        prMemoApplyBtn.textContent = prMemoBusy ? '저장 중…' : editing ? '고친 내용 저장' : '메모 추가';
+        prMemoApplyBtn.disabled = prMemoBusy;
+    }
+    if (prMemoText) prMemoText.readOnly = prMemoBusy;      // 저장이 끝나면 글 칸을 비운다 — 그사이 친 글이 없어진다
+    prMemoPanel.classList.toggle('busy', prMemoBusy);
     if (prMemoCancelBtn) prMemoCancelBtn.hidden = !editing;
 
     const teams = prMemoTeams();
@@ -3176,8 +3290,9 @@ function prMemoFormat(kind) {
 document.querySelectorAll('[data-memo-fmt]').forEach(btn =>
     btn.addEventListener('click', () => prMemoFormat(btn.dataset.memoFmt)));
 
-function prMemoSay(msg) {
+function prMemoSay(msg, bad = false) {
     prMemoMsg = msg;
+    prMemoMsgBad = bad;
     renderPrMemoStatus();
 }
 
@@ -3194,8 +3309,22 @@ prMemoToggle?.addEventListener('click', () => {
     prMemoPanel.hidden = !prMemoPanel.hidden;
     if (!prMemoPanel.hidden && prPickList && !prPickList.hidden) { prPickList.hidden = true; updatePrCount(); }
     prMemoSay('');
+    if (!prMemoPanel.hidden) prMemoNote = null;   // 옮겼다는 말은 목록을 열어 보면 된 것이다
     renderPrMemoPanel();
-    if (!prMemoPanel.hidden) prMemoText?.focus();
+    if (!prMemoPanel.hidden) { prMemoText?.focus(); prRefreshMemos(); }
+});
+
+document.getElementById('prMemoCount')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-memo-retry]');
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = '확인 중…';
+    prRefreshMemos();
+});
+
+// 다른 창 · 다른 기기에서 고치고 돌아왔을 때
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && prPreview?.offsetParent) prRefreshMemos();
 });
 
 prMemoChips?.addEventListener('change', (e) => {
@@ -3215,10 +3344,10 @@ prMemoAllBtn?.addEventListener('click', () => {
 });
 
 // 목록의 수정 · 삭제
-prMemoList?.addEventListener('click', (e) => {
+prMemoList?.addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-memo-act]');
     const item = btn?.closest('[data-memo-id]');
-    if (!btn || !item) return;
+    if (!btn || !item || prMemoBusy) return;
     const list = prMemosNow();
     const memo = list.find(m => m.id === item.dataset.memoId);
     if (!memo) return;
@@ -3236,9 +3365,7 @@ prMemoList?.addEventListener('click', (e) => {
     // 삭제 — 든 조 전체에서 빠진다. 되돌릴 길이 없으니 묻는다
     const n = memo.teams.filter(t => prMemoTeams().includes(t)).length;
     if (!confirm(`이 메모를 ${n}개 조에서 한꺼번에 지웁니다.\n\n"${memo.text}"`)) return;
-    list.splice(list.indexOf(memo), 1);
-    if (prMemoEditing === memo.id) prMemoResetEditor();
-    prSaveMemos();
+    if (!await prMemoSave(() => editPrintMemo(memo.id, null), memo.id)) return;
     renderPrPreview();
     prMemoSay(`메모를 ${n}개 조에서 지웠습니다.`);
 });
@@ -3249,7 +3376,8 @@ prMemoCancelBtn?.addEventListener('click', () => {
     renderPrMemoPanel();
 });
 
-prMemoApplyBtn?.addEventListener('click', () => {
+prMemoApplyBtn?.addEventListener('click', async () => {
+    if (prMemoBusy) return;
     const text = String(prMemoText?.value || '').trim().slice(0, PR_MEMO_MAX);
     if (!text) { alert('메모를 입력해 주세요.'); prMemoText?.focus(); return; }
     const teams = prMemoSelected();
@@ -3269,44 +3397,35 @@ prMemoApplyBtn?.addEventListener('click', () => {
         // 보이지 않는 조(다른 범위)에 든 것은 그대로 둔다 — 고친 화면에 없던 조를 말없이 빼면 안 된다
         const visible = new Set(prMemoTeams());
         const hidden = editing.teams.filter(t => !visible.has(t));
-        editing.text = text;
-        editing.place = place;
-        editing.teams = [...new Set([...hidden, ...teams])];
+        const next = { text, place, teams: [...new Set([...hidden, ...teams])] };
+        if (!await prMemoSave(() => editPrintMemo(editing.id, next))) return;
         prMemoResetEditor();
-        prSaveMemos();
         renderPrPreview();
         prMemoSay(`고쳤습니다 (${prMemoTeamsLabel(teams)})`);
         return;
     }
 
-    // 같은 글 · 같은 곳이 이미 있으면 그 메모에 조를 더한다 (목록에 같은 줄이 둘 생기지 않게)
-    const same = list.find(m => m.text === text && m.place === place);
-    if (same) {
-        const before = same.teams.length;
-        same.teams = [...new Set([...same.teams, ...teams])];
-        prMemoSay(`같은 메모가 있어 ${same.teams.length - before}개 조를 더했습니다.`);
-    } else {
-        list.push({ id: prMemoNewId(), text, place, teams: [...teams] });
-        prMemoSay(`넣었습니다 (${prMemoTeamsLabel(teams)})`);
-    }
+    // 같은 글 · 같은 곳이 이미 있으면 서버가 그 메모에 조를 더한다 (목록에 같은 줄이 둘 생기지 않게)
+    const date = prSessionDate, id = prMemoNewId();
+    const same = (rows) => (rows || []).find(m => m.text === text && m.place === place);
+    const before = same(list)?.teams.length || 0;
+    if (!await prMemoSave(() => addPrintMemos([{ id, date, text, place, teams }]))) return;
+    const after = same(prMemoStore[date]);
     prMemoResetEditor();
-    prSaveMemos();
     renderPrPreview();
+    prMemoSay(!after || after.id === id ? `넣었습니다 (${prMemoTeamsLabel(teams)})`
+        : `같은 메모가 있어 ${before ? `${after.teams.length - before}개 ` : ''}조를 더했습니다.`);
 });
 
 // 지난 주차의 목록을 이번 주차로. 같은 글 · 같은 곳은 조만 합친다.
-prMemoImportBtn?.addEventListener('click', () => {
+prMemoImportBtn?.addEventListener('click', async () => {
     const from = prMemoImportBtn.dataset.from;
     const src = from && prMemoStore[from];
-    if (!src || !src.length) return;
-    const list = prMemosNow();
-    let added = 0, merged = 0;
-    for (const m of src) {
-        const same = list.find(x => x.text === m.text && x.place === m.place);
-        if (same) { same.teams = [...new Set([...same.teams, ...m.teams])]; merged++; }
-        else { list.push({ id: prMemoNewId(), text: m.text, place: m.place, teams: [...m.teams] }); added++; }
-    }
-    prSaveMemos();
+    if (!src || !src.length || prMemoBusy) return;
+    const list = prMemosNow(), date = prSessionDate;
+    const merged = src.filter(m => list.some(x => x.text === m.text && x.place === m.place)).length;
+    const added = src.length - merged;
+    if (!await prMemoSave(() => addPrintMemos(src.map(m => ({ ...m, id: prMemoNewId(), date }))))) return;
     renderPrPreview();
     prMemoSay(`${from.slice(5).replace('-', '/')} 메모 ${added}개를 가져왔습니다${merged ? ` (같은 메모 ${merged}개는 조만 합쳤습니다)` : ''}.`);
 });
@@ -3402,6 +3521,7 @@ async function loadPrintData() {
             getSessionExtras(currentSessionDate, s?.name || ''),
             // 현장참석 표가 아직 없어도(SQL 을 안 넣었어도) 출석부는 나와야 한다.
             getOnsiteAdmin().catch(() => null),
+            prLoadMemos(),         // 못 받아도 던지지 않는다
         ]);
 
         // 기다리는 동안 사람이 주차를 바꿨으면 이 응답은 버린다. 안 버리면
@@ -3434,7 +3554,6 @@ function initPrintTab() {
 
     renderPrPickers();
     prLoadSkip();          // 지난번에 뺀 조
-    prLoadMemos();         // 주차별로 기억해 둔 메모
     prLoadCols();          // 기억해 둔 칸을 먼저 되살리고
     prApplyAutoLunchReq(); // 김밥신청은 그 위에 자동 판단으로 덮는다
 }
@@ -3471,7 +3590,7 @@ async function openPrintTab() {
         // 다시 열 때도 맞춰 본다. 화면을 켜 둔 채 자정을 넘겼거나
         // 그사이 회차가 늘었을 수 있다.
         if (prSyncSessions()) await loadPrintData();
-        else { prFitMemos(); renderPrMemoPanel(); }   // 탭이 닫혀 있는 동안은 메모 칸을 잴 수 없었다
+        else { prFitMemos(); renderPrMemoPanel(); prRefreshMemos(); }   // 탭이 닫혀 있는 동안은 메모 칸을 잴 수 없었다
         return;
     }
     initPrintTab();
