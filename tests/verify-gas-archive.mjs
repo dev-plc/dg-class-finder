@@ -460,6 +460,64 @@ const moved = () => { const b = fresh(); ctx.dgaMoveOld_(b.work, b.view, Date.no
   ok('퍼진 값(ARRAYFORMULA)까지 채운다', JSON.stringify(copy.values) === JSON.stringify(sp.values), JSON.stringify(copy.values));
 }
 
+// ── 3-2. 깨진 담당교역자 · 차례 · 백업 탭 (v10) ───────────────────────
+// 참조 탭이 바뀌어 28~35강 원본의 담당교역자가 전부 '미등록' · '확인필요' 가 됐다. 옮길 때 지금 명단으로 채운다.
+const STAFF_IDS = ['가나1111', '다라2222', '마바3333', '사아4444', '자차5555'];
+const staffTab = (book, name, staff, { hidden = true, fixed = false } = {}) => {
+  const values = [['', '', '', ''], ['', '', '', ''], ['.note', '담당교역자', 'ID', '성별'], ...STAFF_IDS.map((id, i) => ['', staff[i], id, '여']), ['', '', '', '']];
+  const formulas = values.map((row, r) => row.map((_, c) => (c === 1 && r > 2 && r < 8 && !fixed ? '=IF(VLOOKUP(x),"확인필요")' : '')));
+  const s = new Sheet(book, name, values, { formulas, hidden });
+  book.sheets.push(s);
+  return s;
+};
+const staffBook = () => {
+  const work = new Book('작업', 'W'), view = new Book('보기용', 'V');
+  tab(view, '시트1');
+  const db = staffTab(work, '출석부(DB)', ['', '', '', '', ''], { hidden: false, fixed: true });
+  // 가나 = 김목 · 다라 = 이목 (시트에는 띄어쓰기가 있다) · 마바 = 여기서도 깨짐 · 사아 = 명단에 없음 · 자차 = 박목
+  db.values = [['', '', '', '5강'], ['', '', '', ''], ['.note', '담당교역자', 'ID', kst('2026-12-20')],
+    ['', '김목', '가나1111', 'O'], ['', '이목', '다라 2222', 'O'], ['', '미등록', '마바3333', 'O'], ['', '박목', '자차5555', 'O']];
+  db.formulas = db.values.map(row => row.map(() => '')); db.notes = db.values.map(row => row.map(() => ''));
+  staffTab(work, '출석부(12강)', ['미등록', '확인필요', '확인필요', '미등록', '최목']);
+  staffTab(work, '출석부(DB) 백업(1)', ['최목', '최목', '최목', '최목', '최목']);
+  staffTab(work, '결석자(9강)', ['미등록', '최목', '최목', '최목', '최목'], { fixed: true });
+  staffTab(work, '결석자(10강)', ['최목', '최목', '최목', '최목', '최목']);
+  today('2026-12-26');
+  books.V = view; active = work; props.DG_ARCHIVE_TARGET = 'V'; alerts.length = 0; onAsk = null;
+  return { work, view };
+};
+const staffOf = (book, name) => book.getSheetByName(name).values.slice(3, 8).map(r => r[1]).join();
+{
+  const b = staffBook(), before = JSON.stringify(b.work.sheets.map(s => [s.values, s.formulas]));
+  const r = ctx.dgaMoveOld_(b.work, b.view, Date.now());
+  ok("깨진 담당교역자만 지금 명단으로 채운다 — 명단에 없거나 거기서도 깨졌으면 그대로, 멀쩡한 '최목' 도 그대로",
+     staffOf(b.view, '출석부(12강)') === '김목,이목,확인필요,미등록,최목', staffOf(b.view, '출석부(12강)'));
+  ok('수식이 아니라 글자로 적힌 미등록도 채운다', staffOf(b.view, '결석자(9강)') === '김목,최목,최목,최목,최목', staffOf(b.view, '결석자(9강)'));
+  ok('채운 수 · 남은 수 · 지금 기준이라는 말', /3칸을 출석부\(DB\) 의 지금 값으로/.test(r.message) && /지금 기준/.test(r.message) && /남은 칸 2개/.test(r.message), r.message);
+  ok('작업 시트의 원본은 한 칸도 안 바뀐다', JSON.stringify(b.work.sheets.map(s => [s.values, s.formulas])) === before);
+  ok('강의 순서대로 옮기고 백업은 맨 뒤 (9강 → 10강 → 12강)',
+     b.view.names().join() === '시트1,결석자(9강),결석자(10강),출석부(12강),출석부(DB) 백업(1)', b.view.names().join());
+  ok('주차 탭은 보이게, 백업 탭은 숨긴 채로', b.view.sheets.filter(s => s.hidden).map(s => s.name).join() === '출석부(DB) 백업(1)');
+  ok('원본 지우기는 DB 백업 뒤에 하라고 알린다', /DB 백업을 한 뒤에/.test(r.message));
+  ok('안내에 이름 · ID 를 띄우지 않는다', !/목|[0-9]{4}/.test(r.message.replace(/출석부\(DB\)/g, '')), r.message);
+
+  const p = ctx.dgaDeletePlan_(b.work, b.view, Date.now());
+  ok('채운 탭도 지우기에서 같은 탭으로 본다', p.del.length === 4 && !p.keep.length, JSON.stringify(p.keep));
+  b.view.getSheetByName('출석부(12강)').values[7][1] = '김목';                   // 원본이 멀쩡한 담당교역자가 다르다
+  b.view.getSheetByName('결석자(9강)').values[3][1] = '';                       // 채운 칸을 누가 비웠다
+  b.view.getSheetByName('결석자(10강)').values[4][3] = '남';                     // 다른 열이 다르다
+  const q = ctx.dgaDeletePlan_(b.work, b.view, Date.now());
+  ok('그 밖의 칸은 한 칸만 달라도 남긴다', q.del.join() === '출석부(DB) 백업(1)' && q.keep.length === 3 && q.keep.every(k => /1칸 다릅니다/.test(k.why)), JSON.stringify(q.keep));
+}
+{
+  const b = staffBook();
+  b.work.sheets = b.work.sheets.filter(s => s.name !== '출석부(DB)');
+  const db = tab(b.work, '출석부(DB)');                                         // 담당교역자 열이 없는 명단
+  db.values = [['', '', '4강', '5강'], ['.note', 'ID', kst('2026-12-13'), kst('2026-12-20')], ['', '가나1111', 'O', 'X'], ['', '', '', '']];
+  const r = ctx.dgaMoveOld_(b.work, b.view, Date.now());
+  ok('명단에서 못 찾으면 그대로 옮긴다 (멈추지 않는다)', r.moved.length === 4 && staffOf(b.view, '출석부(12강)') === '미등록,확인필요,확인필요,미등록,최목');
+}
+
 // ── 4. 지우기 ────────────────────────────────────────────────────────
 const plan = (b, start = Date.now()) => ctx.dgaDeletePlan_(b.work, b.view, start);
 const why = (p, n) => p.keep.find(k => k.name === n)?.why || '';

@@ -4,6 +4,9 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v11 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · v9 와 v10 을 합친 것. 새로 더한 것은 없다)
+//   dgArchive v10 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · 지난 주차 탭 옮기기: 깨진 담당교역자를 지금 명단으로
+//     채움 · 강의 순서대로 · 백업 탭은 숨긴 채로. v6 위에서 만들었다)
 //   dgArchive v9 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '현장참석' 탭을 안다: 주차 사본 메모에
 //     '온라인 O1 → C3 현장참석' 을 적고, 보관 · 비우기 · 새 기수 시작에 넣는다. 탭이 없어도 다른 일은 그대로 된다)
 //   dgArchive v8 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '새 기수 시작' 이 김밥 수식을 맞출 때 날짜로 적은
@@ -29,7 +32,7 @@
 // ⚠️ 출석부(DB) 에는 필터도 정렬도 걸지 않는다. 행 순서가 앱의 조원 차례 · 종이 출석부 차례다 (sheet_row).
 //
 // 사본은 수식을 값으로 굳혀 만든다. 수식째 쌓으면 사람마다 IMPORTRANGE 가 따라 들어와 시트가 무거워지고,
-// 나중에 참조 탭이 바뀌면 지난 사본의 값이 틀어진다 (30~35강 사본의 담당교역자가 전부 '확인필요' 가 됐다).
+// 나중에 참조 탭이 바뀌면 지난 사본의 값이 틀어진다 (28~35강 사본의 담당교역자가 전부 '미등록' · '확인필요' 가 됐다).
 // classfinder 는 8,000개에서 열기가 2~3분 걸려 동기화가 실패했다. DG 는 2026-12 기준 이미 약 42,000개다
 // (결석자(N강) · 출석부(N강) 탭) — 메뉴 '지난 주차 탭 옮기기 (값만)' 로 보기용 시트에 옮긴 뒤
 // '옮긴 원본 탭 지우기 (확인 후)' 로 원본을 지운다.
@@ -39,13 +42,14 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 9;
+var DGA_VERSION = 11;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
 var DGA_ID_HEADER   = 'ID';                   // 머리글 줄을 찾는 열 이름 (위 10줄 안)
 var DGA_NOTE_HEADER = '.note';                // 특이사항 메모 열
 var DGA_SORT_HEADER = '담당교역자';           // 결석자 확인 뒤 오름차순으로 정렬하는 열
+var DGA_STAFF_BROKEN = ['미등록', '확인필요'];   // 참조 탭이 바뀌어 깨진 담당교역자. 옮길 때 지금 명단으로 채운다
 var DGA_SHARE_HEADERS = ['담당교역자', 'Team', 'ID', '.note'];   // 공유내용 복사의 열 차례
 var DGA_SHARE_SEP   = '\t';                   // 열 사이. 탭 = 시트에서 셀을 복사한 것과 같다 (시트에 붙이면 칸이 나뉜다)
 var DGA_WEEK_TAB    = /^(?:출석부|결석자)\((\d+(?:-\d+)?강)\)$/;   // 주차 사본 탭 이름. 괄호 안이 강의명
@@ -418,8 +422,11 @@ function dgaMoveOldTabs() {
 
 // 화면 없이 돈다 (dgaMoveOldTabs 가 부른다). start = 시작 시각(ms) — 한도에 가까우면 멈춘다.
 function dgaMoveOld_(ss, target, start) {
-  var tabs = dgaOldTabs_(ss);
-  var moved = [], skipped = [], errors = 0, imports = 0;
+  // 보기용에는 옮긴 차례대로 붙는다 — 강의 순서로, 백업 탭은 맨 뒤에
+  var no = function (sh) { var m = sh.getName().match(DGA_WEEK_TAB); return m ? parseInt(m[1], 10) : Infinity; };
+  var tabs = dgaOldTabs_(ss).sort(function (a, b) { return no(a) === no(b) ? 0 : no(a) - no(b); });
+  var staff = dgaStaffNow_(ss);
+  var moved = [], skipped = [], errors = 0, imports = 0, filled = 0, broken = 0;
   for (var i = 0; i < tabs.length; i++) {
     var sh = tabs[i], name = sh.getName();
     // 보기용 시트에 같은 이름이 있으면 건너뛴다 — 이미 옮겼거나 내보낸 탭이다.
@@ -427,7 +434,7 @@ function dgaMoveOld_(ss, target, start) {
     if (target.getSheetByName(name)) { skipped.push(name); continue; }
     if (moved.length && Date.now() - start > DGA_MOVE_BUDGET_MS) {
       var rest = tabs.slice(i).filter(function (t) { return !target.getSheetByName(t.getName()); }).length;
-      return dgaMoveReport_(moved, skipped, errors, imports, rest);
+      return dgaMoveReport_(moved, skipped, errors, imports, rest, filled, broken);
     }
     var src = dgaReadSheet_(sh);
     src.formulas.forEach(function (row) { row.forEach(function (f) { if (/IMPORTRANGE/i.test(f)) imports++; }); });
@@ -435,26 +442,73 @@ function dgaMoveOld_(ss, target, start) {
     var done;
     try {
       done = dgaFreeze_(copy, src.values, src.formulas);  // 필터 · 정렬은 사본에 걸린 그대로 간다
+      var fix = dgaFillStaff_(copy, src.values, staff);
     } catch (e) {
       try { target.deleteSheet(copy); } catch (e2) {}     // 반쯤 된 탭을 남기지 않는다
       throw new Error("'" + name + "' 을 옮기다 멈췄습니다. 그 앞의 " + moved.length + '개는 옮겨졌습니다.\n' + e.message);
     }
-    if (copy.isSheetHidden()) copy.showSheet();           // 보기용에서는 다 보이게
+    if (DGA_WEEK_TAB.test(name) && copy.isSheetHidden()) copy.showSheet();   // 주차 탭은 보이게, 백업 탭은 숨긴 채로
     copy.setName(name);
     moved.push(name);
     errors += done.errors;
+    filled += fix.filled;
+    broken += fix.left;
   }
-  return dgaMoveReport_(moved, skipped, errors, imports, 0);
+  return dgaMoveReport_(moved, skipped, errors, imports, 0, filled, broken);
 }
 
-function dgaMoveReport_(moved, skipped, errors, imports, rest) {
+// 머리글 줄에서 ID 와 담당교역자 열. 둘 중 하나라도 없으면 null.
+function dgaStaffAt_(values) {
+  for (var i = 0; i < Math.min(10, values.length); i++) {
+    var head = values[i].map(function (v) { return String(v).trim(); });
+    var id = head.indexOf(DGA_ID_HEADER), by = head.indexOf(DGA_SORT_HEADER);
+    if (id !== -1) return by === -1 ? null : { head: i, id: id, by: by };
+  }
+  return null;
+}
+
+function dgaIdKey_(v) { return String(v).replace(/\s/g, ''); }
+function dgaStaffBroken_(v) { return DGA_STAFF_BROKEN.indexOf(String(v).trim()) !== -1; }
+
+// 출석부(DB) 의 지금 담당교역자 — { ID: 담당교역자 }. 여기서도 깨진 칸은 넣지 않는다.
+function dgaStaffNow_(ss) {
+  var sheet = ss.getSheetByName(DGA_ROSTER_TAB), map = {};
+  if (!sheet) return map;
+  var values = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).getValues();
+  var at = dgaStaffAt_(values);
+  if (!at) return map;
+  values.slice(at.head + 1).forEach(function (row) {
+    var id = dgaIdKey_(row[at.id]), by = String(row[at.by]).trim();
+    if (id && by && !dgaStaffBroken_(by) && !dgaErrors_([[by]])) map[id] = by;
+  });
+  return map;
+}
+
+// 옮긴 사본에서 '미등록' · '확인필요' 인 담당교역자만 채운다. 명단에 없는 사람은 그대로 둔다.
+// ⚠️ 그 주가 아니라 **지금** 담당교역자다. 작업 시트의 원본은 고치지 않는다.
+function dgaFillStaff_(copy, values, staff) {
+  var at = dgaStaffAt_(values), left = 0;
+  if (!at) return { filled: 0, left: 0 };
+  var now = values.map(function (row, r) {
+    if (r <= at.head || !dgaIdKey_(row[at.id]) || !dgaStaffBroken_(row[at.by])) return '';
+    var by = Object.prototype.hasOwnProperty.call(staff, dgaIdKey_(row[at.id])) ? staff[dgaIdKey_(row[at.id])] : '';
+    if (!by) left++;
+    return by;
+  });
+  var fixed = values.map(function (row, r) { var line = row.slice(); if (now[r]) line[at.by] = now[r]; return line; });
+  return { filled: dgaWriteRuns_(copy, fixed, function (r, c) { return c === at.by && !!now[r]; }), left: left };
+}
+
+function dgaMoveReport_(moved, skipped, errors, imports, rest, filled, broken) {
   var L = [];
   L.push('옮긴 탭 ' + moved.length + '개' + (moved.length ? ': ' + moved.join(', ') : ''));
   if (skipped.length) L.push('보기용에 이미 있어 건너뜀 ' + skipped.length + '개: ' + skipped.join(', '));
   if (moved.length) L.push('옮긴 탭에 있던 IMPORTRANGE 수식 ' + imports + '개 (보기용에서는 값으로 바뀌었다)');
+  if (filled) L.push(DGA_SORT_HEADER + '가 ' + DGA_STAFF_BROKEN.join(' · ') + '이던 ' + filled + '칸을 출석부(DB) 의 지금 값으로 채웠습니다 (그 주가 아니라 지금 기준).');
+  if (broken) L.push('지금 명단에 없어 ' + DGA_STAFF_BROKEN.join(' · ') + '로 남은 칸 ' + broken + '개');
   if (errors) L.push('⚠️ 작업 시트에서 이미 오류였던 칸 ' + errors + '개 — 그 값 그대로 옮겼습니다.');
   if (rest) L.push('⏸ 실행 시간이 다 되어 멈췄습니다. 남은 탭 ' + rest + '개 — 메뉴를 한 번 더 누르세요.');
-  else L.push("다 옮겼습니다. 작업 시트의 원본 탭은 그대로 있습니다. 보기용 시트에서 내용을 확인한 뒤 '옮긴 원본 탭 지우기' 를 누르세요.");
+  else L.push("다 옮겼습니다. 작업 시트의 원본 탭은 그대로 있습니다. 보기용 시트에서 내용을 확인하세요.\n'옮긴 원본 탭 지우기' 는 기수가 끝나 DB 백업을 한 뒤에 누르세요.");
   return { moved: moved, skipped: skipped, rest: rest, message: L.join('\n') };
 }
 
@@ -537,6 +591,12 @@ function dgaWhyKeep_(sheet, copy) {
   if (b.formulas.some(function (row) { return row.some(function (f) { return f !== ''; }); })) {
     return '보기용 탭에 수식이 있습니다 (값만 옮긴 탭이 아님)';
   }
+  // 옮길 때 채운 담당교역자는 원본과 다른 것이 맞다. 원본이 깨져 있고 사본에 값이 있는 칸만 견주지 않는다
+  var at = dgaStaffAt_(a.values);
+  if (at) a.values.forEach(function (row, r) {
+    var by = r > at.head && dgaStaffBroken_(row[at.by]) && b.values[r] ? b.values[r][at.by] : '';
+    if (by) row[at.by] = by;
+  });
   var diff = dgaDiff_(a.values, b.values);
   if (diff.n) return '값이 ' + diff.n + '칸 다릅니다 (' + diff.at.join(', ') + (diff.n > diff.at.length ? ' …' : '') + ')';
   diff = dgaDiff_(a.notes, b.notes);
@@ -652,7 +712,7 @@ function dgaAskFreeze_(ui, title, sheet, src, clock) {
   });
   src.formulas.forEach(function (row, r) {
     row.forEach(function (f) { if (f !== '') n++; });
-    if (by !== -1 && row[by] !== '' && /^(확인필요|미등록)$/.test(String(src.values[r][by]).trim())) stale++;
+    if (by !== -1 && row[by] !== '' && dgaStaffBroken_(src.values[r][by])) stale++;
   });
   if (!n) return false;
   var bad = dgaErrors_(src.values);
