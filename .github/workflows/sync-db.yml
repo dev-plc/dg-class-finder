@@ -43,9 +43,14 @@ concurrency:
   group: sync-db
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: read      # 이 실행을 요청한 때를 읽는다 (걸린 시간)
+
 jobs:
   sync:
     runs-on: ubuntu-latest
+    # 화면은 이보다 1분 더 기다린다 (admin.js SYNC_WAIT_MS). 여기를 고치면 거기도 고칠 것.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -67,7 +72,11 @@ jobs:
           GAS_READ_KEY: ${{ secrets.GAS_READ_KEY }}
           COHORT_ID: ${{ github.event.inputs.cohort }}
           START_YEAR: ${{ github.event.inputs.start_year }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # 걸린 시간은 버튼을 누른 때(실행 요청)부터 잰다. 못 읽으면 스크립트가 제 시작부터 잰다.
+          SYNC_REQUESTED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at 2>/dev/null || true)
+          export SYNC_REQUESTED_AT
           FLAGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             FLAGS="$FLAGS --dry-run"

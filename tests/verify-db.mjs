@@ -48,7 +48,8 @@ try {
   // 0. 저장소의 SQL 을 실제 순서대로 — 표 → 2단계(관리자) → 3단계(조회)
   // ==========================================================================
   for (const f of ['dg_schema.sql', 'dg_sessions.sql', 'dg_lunch.sql', 'dg_homework.sql',
-                   'dg_age.sql', 'dg_pastor.sql', 'dg_sheet_row.sql', 'dg_sync_log.sql']) {
+                   'dg_age.sql', 'dg_pastor.sql', 'dg_sheet_row.sql', 'dg_sync_log.sql',
+                   'dg_sync_seconds.sql', 'dg_sync_seconds.sql']) {      // 두 번 돌려도 된다
     db.sqlFile(S(f));
   }
   ok('표를 만드는 SQL 이 전부 돈다', true);
@@ -318,6 +319,16 @@ try {
 
   // 동기화 · GAS 는 service_role 로 쓴다 — 그대로 돼야 한다.
   const svc = { role: 'service_role' };
+  // 걸린 시간 (dg_sync_seconds.sql) — 새 열도 표의 권한을 따르는지. 화면은 anon 으로도 이 표를 읽는다.
+  ok('동기화가 걸린 시간을 남기고 화면이 읽는다',
+     db.sql(`insert into dg_sync_log (cohort_id, members, seconds, finished_at)
+             values ('DG-TEST', 1, 89, '2026-12-28T13:38:05Z')`, { ...svc, allowError: true }).ok
+     && one(db.sql(`select seconds from dg_sync_log where cohort_id = 'DG-TEST'`, ANON)) === '89');
+  // 거절될 수도 있고(권한 없음), 0줄만 고치고 끝날 수도 있다(행 보안). 값이 그대로인지를 본다.
+  db.sql(`update dg_sync_log set seconds = 1`, { ...ANON, allowError: true });
+  db.sql(`delete from dg_sync_log`, { ...ANON, allowError: true });
+  ok('화면(anon)은 동기화 기록을 못 고치고 못 지운다',
+     one(db.sql(`select seconds from dg_sync_log where cohort_id = 'DG-TEST'`)) === '89');
   ok('동기화(service_role)는 읽고 쓴다',
      Number(one(db.sql('select count(*) from dg_members', svc))) > 261
      && db.sql(`update dg_members set lunch = 'O' where name = '이조원';

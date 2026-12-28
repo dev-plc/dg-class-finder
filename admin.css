@@ -110,6 +110,7 @@ body.dark-mode .logout-btn:hover {
 
 /* ==================== 시트 동기화 ==================== */
 .sync-bar {
+    word-break: keep-all;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -137,7 +138,8 @@ body.dark-mode .logout-btn:hover {
     border: 1px solid var(--warm-beige);
 }
 .sync-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.sync-info { font-size: 12px; color: var(--text-light); flex: 1 1 220px; }
+/* 숫자 너비를 같게 — 5초마다 바뀔 때 글이 흔들리지 않는다 */
+.sync-info { font-size: 12px; color: var(--text-light); flex: 1 1 220px; font-variant-numeric: tabular-nums; }
 .sync-info.ok   { color: #047857; font-weight: 600; }
 .course-end {
     margin: -4px 0 14px;
@@ -165,8 +167,9 @@ body.dark-mode .sync-info.fail { color: #fca5a5; }
 
 /* 마지막 동기화 — 평소엔 조용한 한 줄, 기록이 없으면 눈에 띄어야 한다.
    이 줄이 없어서 dg_sync_log 가 51일 동안 비어 있는 것을 아무도 몰랐다. */
-.sync-last { font-size: 11px; color: var(--text-light); opacity: 0.8; flex: 1 1 100%; }
-.sync-last.warn { color: #b91c1c; opacity: 1; font-weight: 600; }
+.sync-last { font-size: 12px; color: var(--text-light); flex: 1 1 100%; }
+.sync-last b { color: var(--text-dark); white-space: nowrap; }
+.sync-last.warn { color: #b91c1c; font-weight: 600; }
 body.dark-mode .sync-last.warn { color: #fca5a5; }
 
 /* ==================== 탭 네비게이션 ==================== */

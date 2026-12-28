@@ -78,6 +78,7 @@ let hwDeleted = 0;            // 정리가 지운 건수
 let lunchWrites = [];         // dg_lunch 로 밀어넣은 것
 let lunchDeletes = 0;         // dg_lunch 정리가 지운 요청 수
 let syncLogRows = [];         // dg_sync_log 에 남긴 줄
+let noSecondsColumn = false;  // 걸린 시간 열이 아직 없는 DB
 let deleted = [];             // 지운 것 (검증용)
 let purgeReads = 0;
 const onsite = { dg_onsite_members: [], dg_onsite: [] };   // 온라인 성도의 현장참석 두 표
@@ -175,7 +176,13 @@ const db = createServer(async (req, res) => {
     return send(onsite[table]);
   }
   if (table === 'dg_sync_log' && req.method === 'POST') {
-    syncLogRows.push(JSON.parse(await body(req)));
+    const row = JSON.parse(await body(req));
+    // dg_sync_seconds.sql 을 아직 안 돌린 DB — 실제 PostgREST 의 답 그대로
+    if (noSecondsColumn && 'seconds' in row) {
+      return send({ code: 'PGRST204', details: null, hint: null,
+                    message: "Could not find the 'seconds' column of 'dg_sync_log' in the schema cache" }, 400);
+    }
+    syncLogRows.push(row);
     return send([]);
   }
 
@@ -184,7 +191,7 @@ const db = createServer(async (req, res) => {
 });
 await new Promise(r => db.listen(DB_PORT, r));
 
-function run(flags = []) {
+function run(flags = [], env = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [join(ROOT, 'scripts/sync-sheet-to-db.mjs'), ...flags], {
       env: {
@@ -193,6 +200,7 @@ function run(flags = []) {
         SUPABASE_SERVICE_ROLE_KEY: 'test-key-not-real',
         GAS_API_URL: `http://localhost:${GAS_PORT}/exec`,
         COHORT_ID: COHORT,
+        ...env,
       },
     });
     let out = '';
@@ -390,6 +398,31 @@ ok("8. 동기화 기록에 김밥을 '0' 이 아니라 '못 읽음(null)' 으로
    syncLogRows.length === 1 && syncLogRows[0].lunch === null,
    JSON.stringify(syncLogRows[0]));
 ok('8. 로그에 실명을 안 적는다', !/김조장|이조원/.test(r8.out));
+
+// --- 9. 걸린 시간 ----------------------------------------------------------
+//
+// 화면에 '1분 29초 걸림' 으로 나오는 값이다. 버튼을 누른 때(워크플로가 넘겨 준다)부터 잰다.
+lunchUnreadReason = null;
+syncLogRows = [];
+await run([], { SYNC_REQUESTED_AT: new Date(Date.now() - 90000).toISOString() });
+const took = syncLogRows[0]?.seconds;
+ok('9. 누른 때부터 걸린 시간을 남긴다', syncLogRows.length === 1 && took >= 90 && took <= 110, `${took}초`);
+
+// 못 읽어 빈 값이 오면(워크플로의 gh api 실패) 스크립트가 시작한 때부터 잰다.
+syncLogRows = [];
+await run([], { SYNC_REQUESTED_AT: '' });
+ok('9. 누른 때를 모르면 스크립트 시작부터 잰다', Number.isInteger(syncLogRows[0]?.seconds)
+   && syncLogRows[0].seconds >= 1 && syncLogRows[0].seconds < 60, `${syncLogRows[0]?.seconds}초`);
+
+// 끝 표시가 없으면 화면은 끝난 줄을 모른다. 걸린 시간 때문에 그것까지 잃으면 안 된다.
+syncLogRows = [];
+noSecondsColumn = true;
+const r9 = await run();
+ok('9. 열이 아직 없어도 끝 표시는 남긴다',
+   r9.status === 0 && syncLogRows.length === 1 && !('seconds' in syncLogRows[0]) && 'members' in syncLogRows[0],
+   JSON.stringify(syncLogRows));
+ok('9. 무엇을 실행해야 하는지 말한다', /dg_sync_seconds\.sql/.test(r9.out));
+noSecondsColumn = false;
 
 // 이유를 안 주는 옛 GAS 라도, 읽은 회차가 없고 신청도 없으면 못 읽은 것이다.
 lunchUnreadReason = null;
