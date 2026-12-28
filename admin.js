@@ -47,13 +47,13 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=141';
+} from './scripts/members-data.js?v=146';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=141';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=146';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=141';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=141';
+import { matches as hangulMatches } from './scripts/hangul.js?v=146';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=146';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -2572,7 +2572,8 @@ function updatePrCount() {
     if (!prPreview) return;
     const all = prPreview.querySelectorAll('.pr-sheet').length;
     const live = prPreview.querySelectorAll('.pr-sheet:not(.pr-skip)').length;
-    if (prCount) prCount.textContent = all ? `${all}장 중 ${live}장 출력` : '';
+    // 다 나가면 짧게 — 이 줄에 메모 버튼까지 들어가야 한다
+    if (prCount) prCount.textContent = !all ? '' : live === all ? `${all}장 출력` : `${all}장 중 ${live}장 출력`;
     updatePrPickToggle(all, all - live);
     updatePrAllToggle();
 }
@@ -2591,8 +2592,8 @@ function updatePrPickToggle(all = 0, off = 0) {
     prPickToggle.disabled = !all;
     prPickToggle.classList.toggle('on', open);
     prPickToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    prPickToggle.textContent = open ? '▴ 목록 닫기'
-        : (off ? `▾ 부분 선택 (${off}장 뺌)` : '▾ 부분 선택');
+    prPickToggle.textContent = open ? '✕ 목록 닫기'
+        : (off ? `부분 선택 (${off}장 뺌) ▾` : '부분 선택 ▾');
 }
 
 /**
@@ -2682,6 +2683,8 @@ prAllToggleBtn?.addEventListener('click', () => {
 prPickToggle?.addEventListener('click', () => {
     if (!prPickList) return;
     prPickList.hidden = !prPickList.hidden;
+    // 메모와 같이 펼치면 출석부가 안 보인다 — 하나만 연다
+    if (!prPickList.hidden && prMemoPanel && !prMemoPanel.hidden) { prMemoPanel.hidden = true; renderPrMemoPanel(); }
     updatePrCount();
 });
 
@@ -2728,6 +2731,10 @@ const prMemoList = document.getElementById('prMemoList');
 const prMemoImportBtn = document.getElementById('prMemoImportBtn');
 const prMemoApplyBtn = document.getElementById('prMemoApplyBtn');
 const prMemoCancelBtn = document.getElementById('prMemoCancelBtn');
+
+const prMemoPickBtn = document.getElementById('prMemoPickBtn');
+const prMemoPicks = document.getElementById('prMemoPicks');
+let prMemoMsg = '';        // 방금 한 일 — 글을 다시 쓰기 시작하면 지운다
 
 const prMemoPlaceName = (place) => place === 'leader' ? '조장 줄' : '특이사항';
 const prMemoNewId = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -2814,7 +2821,7 @@ function prMemoSetPlace(place) {
 function prMemoTeamsLabel(teams) {
     const all = prMemoTeams();
     const live = all.filter(n => teams.includes(n));   // 장 차례로 (넣은 차례가 아니라)
-    if (all.length && live.length === all.length) return `전체 ${live.length}개 조`;
+    if (all.length > 1 && live.length === all.length) return `전체 ${live.length}개 조`;
     if (live.length <= 4) return live.join(', ') || '보이는 조 없음';
     return `${live.length}개 조`;
 }
@@ -2827,53 +2834,83 @@ function prMemoImportSource() {
     return before.length ? before[before.length - 1] : dates[dates.length - 1];
 }
 
-function prMemoResetEditor({ keepSel = true } = {}) {
+/**
+ * 쓰는 칸을 새 메모로 되돌린다. 넣을 조도 **전체로** 되돌리고 접는다 —
+ * 조 목록이 접혀 있어서, 앞 메모에서 고른 몇 개 조가 남아 있으면 다음 메모가 거기에만 들어간 줄 모른다.
+ */
+function prMemoResetEditor() {
     prMemoEditing = null;
     if (prMemoText) prMemoText.value = '';
-    if (!keepSel) prMemoSel = null;
+    prMemoSel = null;
+    if (prMemoPicks) prMemoPicks.hidden = true;
+}
+
+/** 글 칸을 글 길이에 맞춘다 — 두 줄에서 시작해 여섯 줄쯤까지. 늘 크게 두면 출석부를 가린다 */
+function prMemoGrow() {
+    if (!prMemoText || prMemoText.offsetParent === null) return;
+    prMemoText.style.height = 'auto';
+    prMemoText.style.height = Math.min(prMemoText.scrollHeight + 2, 140) + 'px';
+}
+
+/** 추가 버튼 옆 한 줄 — 방금 한 일 → 고치는 중 → 조장 줄 안내 → 어디에 저장되는가 */
+function renderPrMemoStatus() {
+    if (!prMemoStatus) return;
+    // 메모는 localStorage 에만 있다. 말해 두지 않으면 다른 컴퓨터에서 메모가 사라진 것으로 보인다
+    const text = prMemoMsg
+        || (prMemoEditing ? '고치는 중 · 저장하면 고른 조가 함께 바뀝니다'
+            : prMemoPlace() === 'leader' ? '조장이 없으면 부조장 줄, 둘 다 없으면 특이사항'
+            : '이 브라우저에만 저장됩니다');
+    if (prMemoStatus.textContent !== text) prMemoStatus.textContent = text;
+    prMemoStatus.classList.toggle('said', !!prMemoMsg);
 }
 
 function renderPrMemoPanel() {
     const now = prSessionDate ? (prMemoStore[prSessionDate] || []) : [];
     const teamsWith = new Set(now.flatMap(m => m.teams));
     const countEl = document.getElementById('prMemoCount');
-    if (countEl) countEl.textContent = now.length ? `메모 ${now.length}개 · ${teamsWith.size}개 조` : '';
-
     const open = !!prMemoPanel && !prMemoPanel.hidden;
+    // 접으면 쓰던 글이 안 보인다. '추가' 를 안 누르고 닫고는 들어간 줄 알면 안 된다
+    const draft = !open && !!prMemoText?.value.trim();
+    if (countEl) countEl.innerHTML = (now.length ? `메모 ${now.length}개<span class="pr-memo-count-teams"> · ${teamsWith.size}개 조</span>` : '')
+        + (draft ? `<b class="pr-memo-draft">${prMemoEditing ? '저장' : '추가'} 안 한 글 있음</b>` : '');
+    // 메모를 쓰는 동안은 김밥 · 과제 집계 줄을 접는다 — 닫으면 돌아온다 (admin.css .memo-open)
+    prMemoPanel?.closest('.pr-controls')?.classList.toggle('memo-open', open);
     if (prMemoToggle) {
         prMemoToggle.disabled = !prReady;
         prMemoToggle.classList.toggle('on', open);
         prMemoToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        prMemoToggle.textContent = open ? '▴ 메모 닫기' : '📝 메모 넣기 ▾';
+        prMemoToggle.textContent = open ? '✕ 메모 닫기' : '📝 메모 넣기 ▾';
     }
     if (!open || !prMemoChips) return;
 
     // 고치던 메모가 없어졌으면(주차를 바꿨다 · 지웠다) 새 메모로 돌아간다
     if (prMemoEditing && !now.some(m => m.id === prMemoEditing)) prMemoResetEditor();
 
-    // 목록
-    const info = document.getElementById('prMemoListInfo');
-    if (info) info.textContent = now.length ? `${now.length}개 — 고치거나 지우면 든 조 전체에 한꺼번에` : '';
+    // 목록 — 한 줄에 하나. 여러 줄 메모도 한 줄로 이어 보인다 (종이에는 줄이 나뉘어 나온다)
     if (prMemoList) {
-        prMemoList.innerHTML = now.length ? now.map((m, i) => `
+        prMemoList.hidden = !now.length;
+        prMemoList.innerHTML = now.map((m) => `
             <li class="pr-memo-item${m.id === prMemoEditing ? ' editing' : ''}" data-memo-id="${attEsc(m.id)}">
-                <span class="pr-memo-item-no">${i + 1}</span>
-                <span class="pr-memo-item-text">${prMemoHtml(m.text)}</span>
+                <span class="pr-memo-item-text" title="${attEsc(m.text)}">${prMemoLine(m.text)}</span>
                 <span class="pr-memo-item-meta">${prMemoPlaceName(m.place)} · ${attEsc(prMemoTeamsLabel(m.teams))}</span>
                 <span class="pr-memo-item-btns">
-                    <button type="button" class="att-bulk-btn" data-memo-act="edit">수정</button>
-                    <button type="button" class="att-bulk-btn danger" data-memo-act="delete">삭제</button>
+                    <button type="button" data-memo-act="edit">수정</button>
+                    <button type="button" class="danger" data-memo-act="delete">삭제</button>
                 </span>
-            </li>`).join('')
-            : '<li class="pr-memo-empty">아직 없습니다. 아래에 쓰고 넣을 조를 골라 추가하세요.</li>';
+            </li>`).join('');
     }
     if (prMemoImportBtn) {
         const from = prMemoImportSource();
-        prMemoImportBtn.hidden = !from;
+        // 가져와도 달라질 것이 없으면(이미 다 가져왔다) 안 보인다 — 줄 하나가 아깝다
+        const more = !!from && prMemoStore[from].some(m => {
+            const same = now.find(x => x.text === m.text && x.place === m.place);
+            return !same || m.teams.some(t => !same.teams.includes(t));
+        });
+        prMemoImportBtn.hidden = !more;
         prMemoImportBtn.dataset.from = from || '';
         if (from) {
             const n = prMemoStore[from].length;
-            prMemoImportBtn.textContent = `지난 주차 메모 가져오기 (${from.slice(5).replace('-', '/')} · ${n}개)`;
+            prMemoImportBtn.textContent = `＋ 지난 주차 메모 가져오기 (${from.slice(5).replace('-', '/')} · ${n}개)`;
         }
     }
 
@@ -2889,10 +2926,6 @@ function renderPrMemoPanel() {
 
     // 쓰는 칸
     const editing = prMemoEditing ? now.find(m => m.id === prMemoEditing) : null;
-    const title = document.getElementById('prMemoEditorTitle');
-    if (title) title.textContent = editing
-        ? `${now.indexOf(editing) + 1}번 메모 고치기 — 저장하면 고른 조 전체가 함께 바뀝니다`
-        : '새 메모';
     document.getElementById('prMemoEditor')?.classList.toggle('editing', !!editing);
     if (prMemoApplyBtn) prMemoApplyBtn.textContent = editing ? '고친 내용 저장' : '메모 추가';
     if (prMemoCancelBtn) prMemoCancelBtn.hidden = !editing;
@@ -2902,7 +2935,7 @@ function renderPrMemoPanel() {
     prMemoChips.innerHTML = teams.map(name => {
         const on = sel.has(name);
         const n = now.filter(m => m.teams.includes(name)).length;
-        return `<label class="pr-pick-chip${on ? '' : ' off'}">
+        return `<label class="pr-pick-chip${on ? ' on' : ''}">
                     <input type="checkbox" data-memo-team="${attEsc(name)}"${on ? ' checked' : ''}>
                     ${attEsc(name)}${n ? ` <span class="pr-memo-badge" title="메모 ${n}개">📝${n > 1 ? n : ''}</span>` : ''}
                 </label>`;
@@ -2912,8 +2945,24 @@ function renderPrMemoPanel() {
         prMemoAllBtn.textContent = all ? '전체 해제' : '전체 선택';
         prMemoAllBtn.dataset.action = all ? 'none' : 'all';
     }
-    const selCount = document.getElementById('prMemoSelCount');
-    if (selCount) selCount.textContent = `${sel.size}개 조 선택`;
+    // 접힌 채로도 어느 조에 들어가는지 버튼이 말한다. 전체가 아니면 색을 달리한다
+    if (prMemoPickBtn) {
+        const openPicks = !!prMemoPicks && !prMemoPicks.hidden;
+        prMemoPickBtn.textContent = (sel.size ? prMemoTeamsLabel([...sel]) : '조를 고르세요') + (openPicks ? ' ▴' : ' ▾');
+        prMemoPickBtn.classList.toggle('part', sel.size !== teams.length);
+        prMemoPickBtn.setAttribute('aria-expanded', openPicks ? 'true' : 'false');
+    }
+    renderPrMemoStatus();
+    prMemoGrow();
+}
+
+/** 목록 한 줄에 보일 메모 — 글머리표 줄은 • 로, 그냥 줄바꿈은 / 로 이어 붙인다 */
+function prMemoLine(text) {
+    return String(text || '').split('\n').map(l => l.trim()).filter(Boolean).map((l, i) => {
+        const li = /^[-•·*]\s+/.test(l);
+        const body = attEsc(li ? l.replace(/^[-•·*]\s+/, '') : l).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+        return li ? `<span class="pr-memo-br">•</span> ${body}` : (i ? '<span class="pr-memo-br">/</span> ' : '') + body;
+    }).join(' ');
 }
 
 /**
@@ -2995,6 +3044,8 @@ function prMemoFormat(kind) {
         selA = a; selB = a + mid.length;
     }
     ta.value = out.slice(0, PR_MEMO_MAX);
+    prMemoSay('');
+    prMemoGrow();
     ta.focus();
     ta.setSelectionRange(selA, Math.min(selB, ta.value.length));
 }
@@ -3003,12 +3054,23 @@ document.querySelectorAll('[data-memo-fmt]').forEach(btn =>
     btn.addEventListener('click', () => prMemoFormat(btn.dataset.memoFmt)));
 
 function prMemoSay(msg) {
-    if (prMemoStatus) prMemoStatus.textContent = msg;
+    prMemoMsg = msg;
+    renderPrMemoStatus();
 }
+
+prMemoText?.addEventListener('input', () => { prMemoSay(''); prMemoGrow(); });
+document.querySelectorAll('input[name="prMemoPlace"]').forEach(r =>
+    r.addEventListener('change', () => prMemoSay('')));
+prMemoPickBtn?.addEventListener('click', () => {
+    if (prMemoPicks) prMemoPicks.hidden = !prMemoPicks.hidden;
+    renderPrMemoPanel();
+});
 
 prMemoToggle?.addEventListener('click', () => {
     if (!prMemoPanel) return;
     prMemoPanel.hidden = !prMemoPanel.hidden;
+    if (!prMemoPanel.hidden && prPickList && !prPickList.hidden) { prPickList.hidden = true; updatePrCount(); }
+    prMemoSay('');
     renderPrMemoPanel();
     if (!prMemoPanel.hidden) prMemoText?.focus();
 });
@@ -3018,7 +3080,10 @@ prMemoChips?.addEventListener('change', (e) => {
     if (!box) return;
     prMemoSel = new Set(prMemoSelected());
     if (box.checked) prMemoSel.add(box.dataset.memoTeam); else prMemoSel.delete(box.dataset.memoTeam);
+    prMemoSay('');
     renderPrMemoPanel();
+    // 칩을 새로 그렸다 — 자판으로 고르던 자리를 돌려준다
+    prMemoChips.querySelector(`input[data-memo-team="${CSS.escape(box.dataset.memoTeam)}"]`)?.focus({ preventScroll: true });
 });
 
 prMemoAllBtn?.addEventListener('click', () => {
@@ -3072,6 +3137,8 @@ prMemoApplyBtn?.addEventListener('click', () => {
     if (!teams.length) {
         alert(editing ? '조를 하나 이상 골라 주세요. 모든 조에서 빼려면 목록에서 삭제를 누르세요.'
                       : '메모를 넣을 조를 하나 이상 골라 주세요.');
+        if (prMemoPicks) prMemoPicks.hidden = false;      // 고를 곳을 바로 펼쳐 준다
+        renderPrMemoPanel();
         return;
     }
 
@@ -3085,7 +3152,7 @@ prMemoApplyBtn?.addEventListener('click', () => {
         prMemoResetEditor();
         prSaveMemos();
         renderPrPreview();
-        prMemoSay(`고쳤습니다 — ${teams.length}개 조에 함께 반영했습니다.`);
+        prMemoSay(`고쳤습니다 (${prMemoTeamsLabel(teams)})`);
         return;
     }
 
@@ -3097,9 +3164,9 @@ prMemoApplyBtn?.addEventListener('click', () => {
         prMemoSay(`같은 메모가 있어 ${same.teams.length - before}개 조를 더했습니다.`);
     } else {
         list.push({ id: prMemoNewId(), text, place, teams: [...teams] });
-        prMemoSay(`${teams.length}개 조의 ${place === 'leader' ? '조장 줄 메모칸' : '하단 특이사항'}에 넣었습니다.`);
+        prMemoSay(`넣었습니다 (${prMemoTeamsLabel(teams)})`);
     }
-    if (prMemoText) prMemoText.value = '';
+    prMemoResetEditor();
     prSaveMemos();
     renderPrPreview();
 });

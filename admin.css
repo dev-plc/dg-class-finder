@@ -1369,7 +1369,7 @@ body.dark-mode .ab-note.warn { color: #fbbf24; }
 
 /* 조작부가 화면 위에 붙어 있어서, 줄이 하나 늘 때마다 아래 출석부가 그만큼
    가려진다. '출력' 과 '항목' 을 한 줄에 두되 좁으면 알아서 접히게 한다. */
-.pr-row-2 { align-items: flex-start; gap: 10px 18px; }
+.pr-row-2 { gap: 8px 14px; }
 .pr-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pr-group-label {
     font-size: 12px;
@@ -1387,12 +1387,16 @@ body.dark-mode .ab-note.warn { color: #fbbf24; }
     margin-left: auto;
     justify-content: flex-end;
 }
-.pr-row-2 .pr-out #prPrintBtn { margin-left: 4px; }
+.pr-row-2 .pr-out #prPrintBtn { margin-left: 2px; }
+/* 메모 버튼까지 한 줄에 — 버튼 · 고르는 칸을 이 조작부에서만 조금 낮게 */
+.pr-controls .att-bulk-btn { min-height: 38px; padding: 6px 11px; font-size: 13px; border-width: 1px; border-radius: 10px; }
+.pr-controls .sync-btn { min-height: 38px; padding: 7px 14px; font-size: 13px; border-radius: 10px; }
+.pr-controls button:focus-visible, .pr-controls select:focus-visible { outline: 3px solid #7FA5E8; outline-offset: 1px; }
 
 /* 주차·이동은 라벨을 옆에 붙여 한 줄로 (위아래로 쌓으면 그만큼 길어진다) */
 .pr-row .pr-picker { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; }
 .pr-row .pr-picker .att-picker-label { margin-bottom: 0; white-space: nowrap; }
-.pr-row .pr-picker .att-select { min-height: 40px; }
+.pr-row .pr-picker .att-select { min-height: 40px; padding: 6px 12px; border-width: 1px; }
 
 .pr-cols-label { font-size: 13px; font-weight: 700; color: var(--text-light); }
 .pr-chk {
@@ -1408,7 +1412,12 @@ body.dark-mode .ab-note.warn { color: #fbbf24; }
     cursor: pointer;
 }
 .pr-chk input { width: 16px; height: 16px; cursor: pointer; }
-.pr-count { font-size: 13px; font-weight: 700; color: var(--text-light); margin-left: auto; }
+.pr-count { font-size: 13px; font-weight: 700; color: var(--text-light); margin-left: auto; white-space: nowrap; }
+.pr-memo-count { font-size: 12px; font-weight: 600; color: var(--text-light); white-space: nowrap; }
+.pr-memo-count:empty { display: none; }
+/* '추가' 를 안 누르고 닫았다 — 넣은 줄 알고 인쇄하면 안 된다 */
+.pr-memo-draft { margin-left: 6px; font-weight: 800; color: #b45309; }
+body.dark-mode .pr-memo-draft { color: #fbbf24; }
 
 /* 김밥·과제가 몇 명에게 붙었는지. 안 붙은 이유는 눈에 띄어야 한다 */
 .pr-data-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
@@ -1425,9 +1434,14 @@ body.dark-mode .ab-note.warn { color: #fbbf24; }
 }
 body.dark-mode .pr-data-warn { color: #fbbf24; }
 
-/* 목록을 여는 버튼. 열려 있는 동안은 눌린 티가 나야 한다 —
-   조작부가 sticky 라 목록이 화면 밖으로 밀려도 상태를 알 수 있다 */
-.pr-pick-toggle.on { border-color: var(--midnight-blue); background: var(--milk-beige); }
+/* 펼치는 버튼(부분 선택 · 메모 넣기). 펼친 동안은 **색을 뒤집어** 닫는 곳이 바로 보이게 한다.
+   인쇄 · 메모 추가(남색 / 어두운 화면은 베이지)와 헷갈리지 않게 색을 따로 쓴다 */
+/* 화면 전체에 테마 전환 효과(0.6초)가 걸려 있다. 그대로 두면 뒤집히는 동안 글자와 바탕이 같은 회색이 된다 */
+.pr-controls .pr-pick-toggle, .pr-memo-panel * { transition: none; }
+.pr-controls .pr-pick-toggle.on { color: #fff; background: #111827; border-color: #111827; }
+.pr-controls .pr-pick-toggle.on:hover { border-color: #6b7280; }
+body.dark-mode .pr-controls .pr-pick-toggle.on { color: #111827; background: #fff; border-color: #fff; }
+body.dark-mode .pr-controls .pr-pick-toggle.on:hover { border-color: #7fa5e8; }
 .pr-pick-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* 장 목록 — 33장을 넘겨 가며 하나씩 끄지 않게. 조가 많아도 조작부가 화면을
@@ -1462,74 +1476,147 @@ body.dark-mode .pr-data-warn { color: #fbbf24; }
 /* 뺀 장은 흐리게 — 무엇이 빠졌는지 목록만 보고 알 수 있어야 한다 */
 .pr-pick-chip.off { opacity: 0.45; text-decoration: line-through; }
 
-/* 메모 — 데이터 줄 오른쪽에 버튼, 누르면 패널이 펼쳐진다 (부분 선택 목록과 같은 방식) */
-.pr-row-3 { justify-content: space-between; gap: 8px 18px; }
-.pr-row-3 .pr-memo { margin-left: auto; }
+/* 메모 — '부분 선택' 옆 버튼을 누르면 펼쳐진다. 조작부는 화면에 붙어 있어서 줄 하나가 곧
+   출석부 한 줄이다. 쓰는 칸을 위에 넓게, 고르는 것은 한 줄에, 넣은 메모는 한 줄씩 */
+.pr-controls.memo-open .pr-row-3 { display: none; }
 .pr-memo-panel[hidden] { display: none; }
 .pr-memo-panel {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px;
-    background: var(--milk-beige);
-    border-radius: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--warm-beige);
 }
+.pr-memo-editor { display: flex; flex-direction: column; gap: 8px; }
 .pr-memo-panel textarea {
     box-sizing: border-box;
+    display: block;
     width: 100%;
-    min-height: 52px;
-    padding: 8px 10px;
+    min-height: 56px;
+    padding: 7px 11px;
     font: inherit;
     font-size: 14px;
+    line-height: 1.45;
     color: var(--text-dark);
     background: var(--white);
-    border: 1px solid var(--warm-beige);
+    border: 1px solid #c3cad6;
     border-radius: 10px;
-    resize: vertical;
+    resize: none;                 /* 글 길이에 맞춰 저절로 커진다 (prMemoGrow) */
 }
-.pr-memo-opts, .pr-memo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pr-memo-actions { justify-content: flex-end; }
-.pr-memo-actions .pr-memo-hint { margin-right: auto; }
-.pr-memo-hint { font-size: 12px; font-weight: 600; color: var(--text-light); }
-/* 조가 많아도 패널이 화면을 다 먹지 않게 (조작부는 sticky 다) */
-.pr-memo-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow-y: auto; }
+.pr-memo-panel textarea::placeholder { color: #6b7280; opacity: 1; }
+body.dark-mode .pr-memo-panel textarea::placeholder { color: #a7afc8; }
+/* 16px 보다 작으면 아이폰이 글 칸을 누를 때 화면을 확대한다 */
+@media (pointer: coarse) { .pr-memo-panel textarea { font-size: 16px; } }
+.pr-memo-panel textarea:focus { outline: none; border-color: #4f7fd6; box-shadow: 0 0 0 3px rgba(79, 127, 214, 0.25); }
+.pr-memo-editor.editing textarea { border-color: #b45309; box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.28); }
+body.dark-mode .pr-memo-panel textarea { background: var(--milk-beige); border-color: #4a5378; }
+body.dark-mode .pr-memo-editor.editing textarea { border-color: #fbbf24; box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.3); }
+
+.pr-memo-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.pr-memo-set { display: inline-flex; align-items: center; gap: 6px; }
+/* 넣을 곳 — 둘 중 하나. 라디오는 글자 위에 투명하게 얹어 자판 · 낭독기로도 고른다 */
+.pr-memo-seg { display: inline-flex; border: 1px solid var(--warm-beige); border-radius: 10px; background: var(--white); }
+.pr-memo-seg label { position: relative; display: inline-flex; }
+.pr-memo-seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.pr-memo-seg span {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-dark);
+    border-radius: 9px;
+}
+.pr-memo-seg input:checked + span, .pr-memo-pick.part, .pr-memo-picks .pr-pick-chip.on {
+    color: #1d4ed8;
+    background: #e3ebfd;
+    box-shadow: inset 0 0 0 1px #7fa2ee;
+}
+.pr-memo-seg input:focus-visible + span { outline: 3px solid #7FA5E8; outline-offset: 1px; }
+body.dark-mode .pr-memo-seg input:checked + span, body.dark-mode .pr-memo-pick.part,
+body.dark-mode .pr-memo-picks .pr-pick-chip.on { color: #dbe7ff; background: #35508f; box-shadow: inset 0 0 0 1px #86a8ee; }
+.pr-memo-pick { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-memo-status { flex: 1 1 150px; min-width: 0; font-size: 12px; font-weight: 600; line-height: 1.4; color: var(--text-light); }
+.pr-memo-status.said { font-weight: 700; color: #1d4ed8; }
+body.dark-mode .pr-memo-status.said { color: #a9c3ff; }
+.pr-memo-go { margin-left: auto; }
+#prMemoCancelBtn[hidden] { display: none; }
+
+/* 넣을 조 — 눌렀을 때만. 조가 33개라 늘 펼치면 세 줄을 먹는다 */
+.pr-memo-picks[hidden] { display: none; }
+.pr-memo-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 126px; overflow-y: auto; }
+.pr-memo-chips { display: contents; }
+.pr-memo-picks .att-bulk-btn { min-height: 32px; padding: 4px 11px; font-size: 12px; }
+.pr-memo-picks .pr-pick-chip { min-height: 32px; box-sizing: border-box; padding: 4px 10px; }
+.pr-memo-picks .pr-pick-chip.on { border-color: transparent; }
 .pr-memo-badge { font-size: 11px; }
 
-/* 이번 주차 메모 목록 — 한 줄이 메모 하나. 고치기 · 지우기가 든 조 전체에 걸린다 */
-.pr-memo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
-.pr-memo-item {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 10px;
-    padding: 8px 10px;
-    background: var(--white);
+/* 이번 주차 메모 — 한 줄이 메모 하나. 고치기 · 지우기가 든 조 전체에 걸린다 */
+.pr-memo-list[hidden] { display: none; }
+.pr-memo-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 154px;            /* 네 줄. 그보다 많으면 이 안에서 넘긴다 */
+    overflow-y: auto;
     border: 1px solid var(--warm-beige);
     border-radius: 10px;
 }
-.pr-memo-item.editing { border-color: var(--midnight-blue); box-shadow: 0 0 0 2px var(--midnight-blue) inset; }
-.pr-memo-item-no { font-size: 12px; font-weight: 800; color: var(--text-light); }
-.pr-memo-item-text { flex: 1 1 200px; font-size: 13px; font-weight: 700; color: var(--text-dark); overflow-wrap: anywhere; }
-.pr-memo-item-meta { font-size: 12px; font-weight: 600; color: var(--text-light); }
-.pr-memo-item-btns { display: inline-flex; gap: 6px; margin-left: auto; }
-.pr-memo-item-btns .att-bulk-btn { padding: 4px 10px; font-size: 12px; }
-.pr-memo-empty { font-size: 12px; font-weight: 600; color: var(--text-light); padding: 4px 2px; }
-.pr-memo-import { margin-left: auto; }
+.pr-memo-item { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 0 4px 0 12px; box-sizing: border-box; }
+.pr-memo-item + .pr-memo-item { border-top: 1px solid var(--warm-beige); }
+.pr-memo-item.editing { background: rgba(245, 158, 11, 0.16); }
+.pr-memo-item-text {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-dark);
+}
+.pr-memo-item-text b { font-weight: 800; }
+.pr-memo-br { color: var(--text-light); }
+.pr-memo-item-meta { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--text-light); }
+.pr-memo-item-btns { flex: 0 0 auto; display: inline-flex; }
+.pr-memo-item-btns button {
+    min-width: 46px;
+    min-height: 36px;
+    padding: 0 8px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-dark);
+    background: none;
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+}
+.pr-memo-item-btns button:hover { background: var(--milk-beige); }
+.pr-memo-item-btns .danger { color: #b91c1c; }
+body.dark-mode .pr-memo-item-btns .danger { color: #fca5a5; }
 .pr-memo-import[hidden] { display: none; }
-/* 쓰는 칸. 목록과 나눠 보이게 위에 선을 긋고, 고치는 중이면 테두리로 티를 낸다 */
-.pr-memo-editor { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--warm-beige); }
-.pr-memo-editor.editing { padding: 8px; border: 2px solid var(--midnight-blue); border-radius: 10px; }
-.pr-memo-editor-title { font-size: 13px; font-weight: 800; color: var(--text-dark); }
-#prMemoCancelBtn[hidden] { display: none; }
+.pr-memo-import {
+    align-self: flex-start;
+    min-height: 34px;
+    padding: 0 10px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    color: #1d4ed8;
+    background: none;
+    border: 1px dashed #9db4e4;
+    border-radius: 10px;
+    cursor: pointer;
+}
+body.dark-mode .pr-memo-import { color: #a9c3ff; border-color: #6b82b8; }
 /* 조장 줄에 메모가 여럿이면 한 줄씩 */
 .pr-memo-text + .pr-memo-text { margin-top: 1mm; }
 /* 조장 줄 칸은 줄 높이를 넘지 않는다 — 넘치면 표가 길어져 종이가 두 장이 된다 */
 .pr-memo-box { max-height: calc(var(--pr-row, 8mm) - 1mm); overflow: hidden; }
 /* 메모 서식 (prMemoHtml). 줄은 <br> 로 나누고, 글머리표 줄은 둘째 줄부터 들여 쓴다 */
 .pr-ml-li { display: inline-block; padding-left: calc(1em + var(--pr-ml-ind, 0) * 0.5em); text-indent: -1em; }
-.pr-memo-item-text .pr-ml-li { text-indent: -1em; }
-.pr-memo-fmt { padding: 4px 10px; font-size: 12px; }
-.pr-memo-hint code { font-size: 11px; padding: 0 3px; border-radius: 4px; background: var(--white); }
 .pr-memo-warn[hidden] { display: none; }
 /* 모양은 .pr-data-warn 과 같게. 클래스를 같이 쓰면 과제 안내 경고를 세는 곳이 이것까지 센다 */
 .pr-memo-warn {
@@ -1859,15 +1946,59 @@ body.dark-mode .pr-page { background: #fff; color: #111; }
     .sync-btn { flex: 1 1 0; min-width: 0; padding: 12px 8px; font-size: 13px; }
     #syncBtn { flex: 2 1 0; }
     .sync-info { flex: 1 1 100%; }
+}
 
-    /* 출석부 출력 조작부 */
+/* 작은 노트북 · 태블릿 가로 — 항목부터 인쇄까지 한 줄에 들어가게 조금씩 좁힌다 */
+@media (min-width: 601px) and (max-width: 1180px) {
+    .pr-row-2 { gap: 8px 10px; }
+    .pr-row-2 .pr-group { gap: 6px; }
+    .pr-row-2 .pr-chk { gap: 5px; padding: 6px 8px; }
+    .pr-row-2 .att-bulk-btn { padding: 6px 9px; }
+    .pr-memo-count-teams { display: none; }
+}
+@media (min-width: 601px) and (max-width: 1080px) {
+    .pr-row-2 .pr-group-label { display: none; }
+}
+
+/* 세로로 든 태블릿 — 알림 글을 아래로 내려 '메모 추가' 가 혼자 줄을 차지하지 않게 */
+@media (max-width: 900px) {
+    .pr-memo-status { order: 9; flex: 1 1 100%; }
+}
+
+/* 출석부 출력 조작부 — 폰. 화면에 붙어 있는 상자라 여기서 먹는 만큼 출석부가 안 보인다.
+   이름표(주차 · 이동 · 항목 · 출력 …)는 칸만 봐도 알 수 있어 눈에서만 숨긴다 (낭독기는 읽는다) */
+@media (max-width: 600px) {
     .pr-controls { padding: 12px; }
-    /* 폭이 좁으면 '출력' 과 '항목' 이 각각 제 줄을 쓴다 */
-    .pr-row-2 .pr-group { flex: 1 1 100%; }
-    .pr-row-2 .pr-out { margin-left: 0; }
-    .pr-row-3 .pr-memo { margin-left: 0; }
-    .pr-row .pr-picker { flex: 1 1 100%; }
-    .pr-row #prPrintBtn { margin-left: 0; flex: 1 1 100%; }
-    .pr-count { margin-left: 0; flex: 1 1 100%; text-align: right; }
-    .pr-chk { padding: 8px 10px; font-size: 13px; }
+    .pr-controls .att-picker-label, .pr-controls .pr-group-label {
+        position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+    }
+    .pr-row .pr-picker { position: relative; flex: 1 1 0; min-width: 0; }
+    .pr-row .pr-picker .att-select { width: 100%; min-width: 0; padding: 6px 2px 6px 8px; }
+    .pr-group { position: relative; }
+    /* '항목' 과 '출력' 이 각각 제 줄을 쓴다 */
+    .pr-row-2 .pr-group { flex: 1 1 100%; gap: 6px; }
+    .pr-row-2 .pr-out { margin-left: 0; justify-content: flex-start; }
+    .pr-chk { padding: 7px 8px; }
+    .pr-out .att-bulk-btn { flex: 1 1 auto; padding: 6px 8px; }
+    .pr-controls #prPrintBtn { margin-left: 0; flex: 1 1 0; }
+    .pr-count { margin-left: 0; }
+
+    /* 메모를 쓰는 동안은 주차 · 닫기 · 인쇄만 남긴다 — 닫으면 다 돌아온다 */
+    .memo-open .pr-cols, .memo-open #prAllToggleBtn, .memo-open #prPickToggleBtn, .memo-open .pr-count { display: none; }
+    .memo-open #prMemoToggleBtn { flex: 0 0 auto; padding: 6px 14px; }
+
+    .pr-memo-tools { gap: 8px; }
+    .pr-memo-set { position: relative; }
+    .pr-memo-seg span { padding: 0 9px; }
+    .pr-memo-go { flex: 1 1 auto; justify-content: flex-end; }
+    .pr-controls #prMemoApplyBtn { flex: 0 1 auto; padding: 7px 14px; }
+    .pr-memo-picks { max-height: 178px; }
+
+    /* 목록은 두 단 — 글 아래에 넣은 곳을 작게. 옆에 두면 글이 두 글자만 남는다 */
+    .pr-memo-list { max-height: 156px; }
+    .pr-memo-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 6px 2px 6px 12px; }
+    .pr-memo-item-text { grid-area: 1 / 1; }
+    .pr-memo-item-meta { grid-area: 2 / 1; font-size: 11px; }
+    .pr-memo-item-btns { grid-area: 1 / 2 / span 2; align-self: center; }
+    .pr-memo-item-btns button { min-width: 42px; min-height: 40px; }
 }

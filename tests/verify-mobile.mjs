@@ -177,6 +177,8 @@ ok('조작부 버튼도 세로로 안 쪼개진다', ctrl.length > 5 && ctrl.eve
 await page.click('#prMemoToggleBtn');
 await page.waitForTimeout(200);
 const memoCtrl = await ctrlSizes();
+const memoCover = await page.$eval('.pr-controls', el => el.getBoundingClientRect().height / innerHeight);
+ok('폰에서 메모를 열어도 화면 절반이 안 가려진다', memoCover <= 0.5, `${Math.round(memoCover * 100)}%`);
 const memoScroll = await page.evaluate(() =>
   document.documentElement.scrollWidth - document.documentElement.clientWidth);
 ok('메모 패널을 열어도 버튼이 세로로 안 쪼개진다',

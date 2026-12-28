@@ -169,7 +169,7 @@ await page.click('.tab-btn[data-tab="print"]');
 await page.waitForSelector('.pr-sheet', { timeout: 15000 });
 const prCountText = await page.$eval('#prCount', el => el.textContent.trim());
 ok('옛 이름으로 뺀 기억이 남아 있어도 다 출력한다',
-   /(\d+)장 중 \1장 출력/.test(prCountText), prCountText);
+   /^\d+장 출력$/.test(prCountText), prCountText);
 
 // --- 개인별 보기 + 나이 ---------------------------------------------------
 await page.click('.tab-btn[data-tab="members"]');
