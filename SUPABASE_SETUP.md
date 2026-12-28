@@ -104,6 +104,11 @@ Authentication → Users 에서 **계정을 지우고 같은 메일로 다시 �
    ⚠️ 그 전에 실행하면 조회 화면이 죽는다 (v134 는 표를 직접 읽는다). 되돌리는 SQL 은 파일 끝에
 3. GAS v35 재배포 (`scripts/gas/README.md`) — 조장만 · 자기 조만 저장
 
+## 4-3. 기수 마무리 백업 (v142~)
+
+SQL Editor 에서 **`supabase/dg_archive.sql`** 실행 — 시트의 탭을 줄 그대로 담는 표 둘. 관리자만 읽는다.
+`dg_admin.sql` 을 먼저 실행해 두어야 한다. 쓰는 차례는 `docs/NEW_COURSE.md`.
+
 이 SQL 들은 `npm test` 의 `verify-db` 가 이 기계의 Postgres 로 실제로 돌려 본다.
 
 ## 5. 동기화 — dry-run 먼저

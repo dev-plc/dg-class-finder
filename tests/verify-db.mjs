@@ -334,6 +334,30 @@ try {
   ok('다시 실행한 뒤에도 anon 은 못 읽는다 (잠금이 풀리지 않는다)',
      LOCKED.every(t => !read(t, ANON).ok));
   ok('다시 실행한 뒤에도 조회는 된다', lookup('이조원', '2222').found === true);
+
+  // ==========================================================================
+  // 기수 마무리 백업 (dg_archive.sql) — 연락처 · 생년월일이 든다. 관리자만 읽는다.
+  // ==========================================================================
+  db.sqlFile(S('dg_archive.sql'));
+  const run = one(db.sql(`insert into dg_archive_runs (cohort_id) values ('DG-2026') returning id`, svc)).split('\n')[0].trim();
+  db.sql(`insert into dg_archive (run_id, tab, row_no, cells, notes) values
+            ('${run}', 'DG신청', 1, '["타임스탬프","ID"]', null),
+            ('${run}', 'DG신청', 7, '["2026-03-01","이조원2222",1,true]', '[[2,"노트"]]')`, svc);
+  const ARCH = ['dg_archive_runs', 'dg_archive'];
+  ok('백업: 동기화 열쇠(service_role)로 담고 다시 읽는다',
+     json({ out: one(db.sql(`select json_agg(cells order by row_no) from dg_archive where run_id = '${run}'`, svc)) })[1].length === 4);
+  ok('백업: anon 은 두 표 다 못 읽는다', ARCH.every(t => !read(t, ANON).ok));
+  ok('백업: 로그인만 한 사람에게는 한 줄도 안 보인다',
+     ARCH.every(t => Number(one(db.sql(`select count(*) from ${t}`, { role: 'authenticated', claims: { app_metadata: {} } }))) === 0));
+  ok('백업: 관리자는 읽는다',
+     Number(one(db.sql('select count(*) from dg_archive', ADMIN))) === 2 && Number(one(db.sql('select count(*) from dg_archive_runs', ADMIN))) === 1);
+  ok('백업: 관리자도 화면에서 고치거나 지우지 못한다',
+     !db.sql('delete from dg_archive', { ...ADMIN, allowError: true }).ok
+     && !db.sql(`update dg_archive_runs set cohort_id = 'x'`, { ...ADMIN, allowError: true }).ok);
+  db.sql(`delete from dg_members where cohort_id = 'DG-2026'`);
+  ok('백업: 명단이 통째로 지워져도 남고, SQL 을 다시 실행해도 남는다',
+     db.sqlFile(S('dg_archive.sql'), { allowError: true }).ok
+     && Number(one(db.sql('select count(*) from dg_archive', svc))) === 2);
 } finally {
   db.stop();
 }

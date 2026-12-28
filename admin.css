@@ -139,6 +139,26 @@ body.dark-mode .logout-btn:hover {
 .sync-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .sync-info { font-size: 12px; color: var(--text-light); flex: 1 1 220px; }
 .sync-info.ok   { color: #047857; font-weight: 600; }
+.course-end {
+    margin: -4px 0 14px;
+    padding: 10px 14px;
+    background: var(--white);
+    border-radius: 14px;
+    box-shadow: var(--shadow-sm);
+}
+.course-end summary { font-size: 13px; font-weight: 700; color: var(--text-dark); cursor: pointer; }
+.course-end p { margin: 10px 0; font-size: 13px; line-height: 1.6; color: var(--text-light); }
+.course-end-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.backup-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.backup-tabs:empty { display: none; }
+.backup-tabs li {
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--text-dark);
+    background: var(--milk-beige);
+    border: 1px solid var(--warm-beige);
+    border-radius: 999px;
+}
 .sync-info.fail { color: #b91c1c; font-weight: 600; }
 body.dark-mode .sync-info.ok   { color: #6ee7b7; }
 body.dark-mode .sync-info.fail { color: #fca5a5; }
@@ -1736,7 +1756,7 @@ body.dark-mode .pr-memo-warn { color: #fbbf24; }
 @media print {
     @page { size: A4; margin: 12mm; }
 
-    .admin-header, .sync-bar, .tab-nav, .pr-controls, .pr-pick,
+    .admin-header, .sync-bar, .course-end, .tab-nav, .pr-controls, .pr-pick,
     .team-modal, .att-save-bar { display: none !important; }
     .tab-content:not(#printTab) { display: none !important; }
     /* min-height: 100vh 를 그대로 두면 안 된다. 인쇄에서 1vh 는 종이 한 장이라,

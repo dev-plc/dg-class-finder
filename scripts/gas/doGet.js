@@ -1,4 +1,4 @@
-// DGfinder — Google Apps Script 전체 코드 (v35)
+// DGfinder — Google Apps Script 전체 코드 (v36)
 //
 // ===========================================================================
 // ⚠️ 붙여넣는 곳: **dev 계정의 독립 Apps Script 프로젝트**
@@ -36,6 +36,17 @@
 // 두 곳에서 쓰면 어느 쪽이 최신인지 판단할 근거가 사라진다. 그래서 쓰기는
 // 언제나 시트로 모으고, DB 는 비추기만 한다. 어긋나도 다음 밀어넣기가 맞춘다.
 // ---------------------------------------------------------------------------
+//
+// v36 — dev 계정 독립 프로젝트
+//   - **기수 마무리 백업** — action:'archive'. 시트의 탭을 줄 그대로 DB(dg_archive)에 담는다.
+//     관리자 화면 '기수 마무리 · DB 백업' 버튼이 부른다. 관리자 토큰이 없으면 거절한다.
+//       step:'start'  담을 탭 목록을 정하고 백업 번호(run)를 만든다
+//       step:'tab'    탭 하나를 담고 **다시 읽어 한 줄씩 견준다** (같은 탭을 또 불러도 된다)
+//       step:'finish' 빠진 탭이 없으면 끝 표시를 하고, 시트에 '무엇을 담았는지'를 적어 둔다
+//     탭마다 나눠 부르는 것은 한 번에 하면 실행 한도(6분)에 걸리기 때문이다.
+//   - 시트의 내용은 바꾸지 않는다. 끝 표시만 문서 메타데이터(DG_ARCHIVE_STAMP_KEY)에 적는다 —
+//     시트에 붙은 dgArchive.gs 의 '비우기' 가 그것을 보고, 그 뒤로 바뀐 것이 있으면 비우지 않는다.
+//   - ⚠️ supabase/dg_archive.sql 을 먼저 실행해야 한다. 앱 v142 와는 어느 쪽이 먼저여도 된다.
 //
 // v35 — dev 계정 독립 프로젝트 (2026-11-23 배포)
 //   - **출석 저장은 조장만, 자기 조만.** 예전에는 이름+뒤 4자리만 맞으면 누구의 출석이든
@@ -194,7 +205,7 @@
 //    둘이면 하나가 조용히 진다. 메뉴가 필요하면 기존 onOpen 안에서
 //    DG_addMenu(ui) 를 부르게 한다.
 
-var DG_VERSION = 35;
+var DG_VERSION = 36;
 
 var DG_SHEET_ID = "1esF3oBjGq1PPMHae__LZNRgEvlwxVmNW4Ciz-qjM0zE";
 var DG_TAB_ROSTER = "출석부(DB)";
@@ -825,6 +836,12 @@ function doPost(e) {
       return DG_json({ success: sync.success, version: DG_VERSION, message: sync.message });
     }
 
+    // 기수 마무리 백업 (v36). 시트를 읽기만 한다 — 잠금을 잡지 않는다.
+    if (body && body.action === 'archive') {
+      if (!DG_isAdmin_(body.token)) return DG_adminRequired_();
+      return DG_json(DG_archive_(body));
+    }
+
     var tz = Session.getScriptTimeZone();
 
     // ---- 저장할 목록 정리 --------------------------------------------------
@@ -1037,6 +1054,165 @@ function doPost(e) {
   } catch (err) {
     return DG_json({ success: false, version: DG_VERSION, message: String(err.message || err) });
   }
+}
+
+// ===========================================================================
+// 기수 마무리 백업 (v36) — 시트의 탭을 줄 그대로 DB 에 담는다
+//
+// 새 기수에도 같은 시트를 쓰므로 이번 기수의 내용을 비워야 한다. 비우기 전에 여기로 담는다.
+// 담은 뒤 **다시 읽어 견준다** — 200 이 왔다는 것만으로 다 들어갔다고 여기지 않는다.
+// ===========================================================================
+
+// 담을 탭. 시트에 붙은 dgArchive.gs 의 DGA_KEEP_TABS · DGA_WEEK_TAB 과 **같아야 한다**
+// (그쪽이 보관용에 넣는 탭과 여기서 담는 탭이 어긋나면 비우기가 멈춘다. verify-gas-archive 가 견준다).
+var DG_ARCHIVE_TABS = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크'];
+var DG_ARCHIVE_WEEK_TAB = /^(?:출석부|결석자)\((\d+(?:-\d+)?강)\)$/;
+var DG_ARCHIVE_STAMP_KEY = 'dg_archive_stamp';   // 문서 메타데이터 열쇠. dgArchive.gs 의 DGA_STAMP_KEY 와 같다
+var DG_ARCHIVE_CHUNK = 500;                      // 한 번에 보내는 줄 수
+
+function DG_archive_(body) {
+  var fail = function (message, code) {
+    return { success: false, version: DG_VERSION, code: code || 'archive', message: message };
+  };
+  if (!DG_prop('DG_SUPABASE_URL') || !DG_prop('DG_SUPABASE_SERVICE_KEY')) {
+    return fail('스크립트 속성 DG_SUPABASE_URL / DG_SUPABASE_SERVICE_KEY 가 없습니다.');
+  }
+  // 표식이 없으면 어느 기수의 것인지 알 수 없다. 이미 비우기 시작한 시트일 수도 있다.
+  var cohort = DG_currentCohort();
+  if (!cohort) return fail("출석부(DB) A1 에 'DG-2026' 같은 기수 표식이 없어 백업하지 않았습니다.", 'no-cohort');
+
+  var ss = SpreadsheetApp.openById(DG_SHEET_ID);
+  var all = ss.getSheets().map(function (sh) { return sh.getName(); });
+  var tabs = all.filter(function (n) { return DG_ARCHIVE_TABS.indexOf(n) !== -1 || DG_ARCHIVE_WEEK_TAB.test(n); });
+
+  if (body.step === 'start') {
+    var absent = DG_ARCHIVE_TABS.filter(function (n) { return all.indexOf(n) === -1; });
+    if (absent.length) return fail("시트에 '" + absent.join("' · '") + "' 탭이 없습니다. 탭 이름을 확인하세요.");
+    var made = DG_archiveCall_('post', 'dg_archive_runs', { cohort_id: cohort }, 'return=representation');
+    return { success: true, version: DG_VERSION, run: made[0].id, cohort: cohort, tabs: tabs,
+             skipped: all.filter(function (n) { return tabs.indexOf(n) === -1; }) };
+  }
+
+  var run = String(body.run || '');
+  if (!/^[0-9a-f-]{36}$/i.test(run)) return fail('백업 번호가 없습니다. 처음부터 다시 누르세요.');
+  var found = DG_archiveCall_('get', 'dg_archive_runs?select=cohort_id,finished_at,tabs&id=eq.' + run);
+  if (!found.length || found[0].finished_at || found[0].cohort_id !== cohort) {
+    return fail('이어서 할 수 있는 백업이 아닙니다. 처음부터 다시 누르세요.');
+  }
+  var kept = found[0].tabs || {};
+
+  if (body.step === 'tab') {
+    var name = String(body.tab || '');
+    if (tabs.indexOf(name) === -1) return fail("백업할 탭이 아닙니다: '" + name + "'");
+    var res = DG_archiveTab_(run, ss.getSheetByName(name), ss.getSpreadsheetTimeZone());
+    kept[name] = res;
+    DG_archiveCall_('patch', 'dg_archive_runs?id=eq.' + run, { tabs: kept }, 'return=minimal');
+    return { success: true, version: DG_VERSION, tab: name, rows: res.rows, notes: res.notes };
+  }
+
+  if (body.step === 'finish') {
+    var left = tabs.filter(function (n) { return !kept[n]; });
+    if (left.length) return fail('아직 담지 않은 탭이 있습니다: ' + left.join(', '));
+    var at = new Date().toISOString();
+    DG_archiveCall_('patch', 'dg_archive_runs?id=eq.' + run, { finished_at: at }, 'return=minimal');
+    var digests = {}, rows = 0;
+    for (var t in kept) {
+      if (!kept.hasOwnProperty(t)) continue;
+      digests[t] = kept[t].digest;
+      rows += kept[t].rows;
+    }
+    DG_archiveStamp_(ss, JSON.stringify({ run: run, cohort: cohort, at: at, tabs: digests }));
+    return { success: true, version: DG_VERSION, cohort: cohort, finishedAt: at, tabs: tabs.length, rows: rows };
+  }
+  return fail('모르는 단계입니다: ' + body.step);
+}
+
+// 탭 하나를 담고 다시 읽어 견준다. 다르면 던진다 (끝 표시가 안 찍힌다).
+function DG_archiveTab_(run, sheet, tz) {
+  // getDataRange 는 값이 있는 데까지만이라 그 밖의 셀 노트를 놓친다. 탭 전체를 읽는다.
+  var range = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns());
+  var values = range.getValues(), notes = range.getNotes();
+  var name = sheet.getName();
+  var rows = [], noteCount = 0;
+
+  for (var r = 0; r < values.length; r++) {
+    var cells = values[r].map(function (v) { return DG_archiveCell_(v, tz); });
+    while (cells.length && cells[cells.length - 1] === '') cells.pop();
+    var ns = [];
+    notes[r].forEach(function (n, c) { if (n) ns.push([c + 1, String(n)]); });
+    noteCount += ns.length;
+    if (cells.length || ns.length) {
+      rows.push({ run_id: run, tab: name, row_no: r + 1, cells: cells, notes: ns.length ? ns : null });
+    }
+  }
+
+  var where = 'run_id=eq.' + run + '&tab=eq.' + encodeURIComponent(name);
+  DG_archiveCall_('delete', 'dg_archive?' + where, null, 'return=minimal');   // 같은 탭을 다시 담을 때 옛 줄이 안 섞이게
+  for (var i = 0; i < rows.length; i += DG_ARCHIVE_CHUNK) {
+    DG_archiveCall_('post', 'dg_archive', rows.slice(i, i + DG_ARCHIVE_CHUNK), 'return=minimal');
+  }
+
+  var line = function (x) { return JSON.stringify([x.row_no, x.cells, x.notes]); };
+  var at = 0;
+  while (true) {
+    var page = DG_archiveCall_('get', 'dg_archive?select=row_no,cells,notes&' + where + '&order=row_no&limit=1000&offset=' + at);
+    for (var k = 0; k < page.length; k++, at++) {
+      if (!rows[at] || line(page[k]) !== line(rows[at])) {
+        throw new Error("'" + name + "' " + page[k].row_no + '행이 DB 에 다르게 들어갔습니다. 다시 누르세요.');
+      }
+    }
+    if (!page.length) break;
+  }
+  if (at !== rows.length) {
+    throw new Error("'" + name + "' 이 " + rows.length + '줄 가운데 ' + at + '줄만 들어갔습니다. 다시 누르세요.');
+  }
+  return { rows: rows.length, notes: noteCount, digest: DG_typedDigest_(values, range.getFormulas(), notes) };
+}
+
+// 칸 값을 DB 에 담을 꼴로. 날짜는 시트의 시간대로 적는다 (스크립트 시간대면 하루가 밀릴 수 있다).
+function DG_archiveCell_(v, tz) {
+  if (v instanceof Date) {
+    return Utilities.formatDate(v, tz, 'yyyy-MM-dd HH:mm:ss').replace(/ 00:00:00$/, '');
+  }
+  if (typeof v === 'number' || typeof v === 'boolean') return v;
+  return String(v == null ? '' : v).replace(/\u0000/g, '');   // Postgres 의 jsonb 는 이 글자를 못 담는다
+}
+
+// **손으로 적은 칸**(수식이 아닌 칸)과 셀 노트의 지문. 비우기가 '백업한 뒤 바뀐 것이 없는가' 를 본다.
+// 수식 칸은 뺀다 — 나이처럼 날마다 저절로 바뀌고, 비우지도 않는다. 안 켠 체크박스(false)는 빈칸으로 본다.
+// ⚠️ dgArchive.gs 의 dgaTypedDigest_ 와 **글자까지 같은 내용**이어야 한다. 한쪽만 고치면 비우기가 늘 멈춘다.
+function DG_typedDigest_(values, formulas, notes) {
+  var parts = [];
+  for (var r = 0; r < values.length; r++) {
+    for (var c = 0; c < values[r].length; c++) {
+      var v = values[r][c];
+      if (formulas[r][c] === '' && v !== '' && v !== false) {
+        parts.push(r + ',' + c + '=' + (v instanceof Date ? 'D' + v.getTime() : typeof v + ':' + v));
+      }
+      if (notes[r][c]) parts.push(r + ',' + c + '#' + notes[r][c]);
+    }
+  }
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, parts.join('\n'), Utilities.Charset.UTF_8));
+}
+
+// 끝 표시를 문서 메타데이터에. 칸에 적지 않아 시트에 안 보이고, 시트에 붙은 스크립트도 읽을 수 있다.
+function DG_archiveStamp_(ss, value) {
+  var old = ss.getDeveloperMetadata().filter(function (m) { return m.getKey() === DG_ARCHIVE_STAMP_KEY; });
+  if (old.length) old[0].setValue(value);
+  else ss.addDeveloperMetadata(DG_ARCHIVE_STAMP_KEY, value, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT);
+}
+
+function DG_archiveCall_(method, path, payload, prefer) {
+  var key = DG_prop('DG_SUPABASE_SERVICE_KEY');
+  var headers = { apikey: key, Authorization: 'Bearer ' + key };
+  if (prefer) headers.Prefer = prefer;
+  var opts = { method: method, headers: headers, muteHttpExceptions: true };
+  if (payload) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(payload); }
+  var res = UrlFetchApp.fetch(DG_prop('DG_SUPABASE_URL') + '/rest/v1/' + path, opts);
+  var code = res.getResponseCode(), text = res.getContentText();
+  if (code === 404) throw new Error('백업 표가 없습니다. supabase/dg_archive.sql 을 Supabase SQL Editor 에서 한 번 실행하세요.');
+  if (code < 200 || code >= 300) throw new Error('Supabase ' + code + ': ' + text.slice(0, 200));
+  return text ? JSON.parse(text) : [];
 }
 
 // ===========================================================================

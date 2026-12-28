@@ -42,18 +42,18 @@ import {
     isPresent,
     loadAttendanceForSession,
     refresh,
-    requestSheetSync,
+    backupCourse, getLastBackup, requestSheetSync,
     saveAttendance,
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=141';
+} from './scripts/members-data.js?v=142';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=141';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=142';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=141';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=141';
+import { matches as hangulMatches } from './scripts/hangul.js?v=142';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=142';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -332,6 +332,73 @@ syncReloadBtn?.addEventListener('click', async () => {
         syncReloadBtn.disabled = false;
     }
 });
+
+// ==================== 기수 마무리 · DB 백업 ====================
+//
+// 시트를 비우기(출석부(DB) 시트의 '새 기수 준비' 메뉴) 전에 한 번. 여기서 끝까지 가야
+// 시트에 백업 표시가 남고, 그 표시가 있어야 비우기가 열린다.
+
+const backupBtn = document.getElementById('backupBtn');
+const backupTabs = document.getElementById('backupTabs');
+let backingUp = false;
+
+function setBackupInfo(msg, kind = '') {
+    const el = document.getElementById('backupInfo');
+    el.textContent = msg;
+    el.className = 'sync-info' + (kind ? ' ' + kind : '');
+}
+
+function showBackupTabs(list) {
+    backupTabs.replaceChildren(...list.map(([tab, rows]) => {
+        const li = document.createElement('li');
+        li.textContent = `${tab} ${rows}줄`;
+        return li;
+    }));
+}
+
+const backupWhen = (iso) => new Date(iso).toLocaleString('ko-KR',
+    { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Seoul' });
+
+// 펼칠 때 읽는다 — 평소에는 안 쓰는 기능이라 화면을 열 때마다 물을 까닭이 없다.
+document.getElementById('courseEnd')?.addEventListener('toggle', async (e) => {
+    if (!e.target.open || backingUp) return;
+    try {
+        const last = await getLastBackup();
+        if (backingUp) return;
+        setBackupInfo(last ? `마지막 백업 ${backupWhen(last.finishedAt)} · ${last.cohort}` : '아직 백업한 적이 없습니다.');
+        showBackupTabs(Object.entries(last?.tabs || {}).map(([tab, t]) => [tab, t.rows]));
+    } catch (err) {
+        console.log('백업 기록 조회 실패:', err);
+        if (!backingUp) setBackupInfo('백업 기록을 읽지 못했습니다 — supabase/dg_archive.sql 을 실행했는지 확인하세요.', 'fail');
+    }
+});
+
+backupBtn?.addEventListener('click', async () => {
+    backupBtn.disabled = true;
+    backingUp = true;
+    const done = [];
+    showBackupTabs(done);
+    setBackupInfo('준비하는 중...');
+    try {
+        const res = await backupCourse(({ tab, rows, index, total }) => {
+            if (rows === undefined) return setBackupInfo(`${index + 1}/${total} ${tab} 담는 중... 창을 닫지 마세요.`);
+            done.push([tab, rows]);
+            showBackupTabs(done);
+        });
+        setBackupInfo(`${res.cohort} 백업을 마쳤습니다 (${backupWhen(res.finishedAt)}) · 탭 ${res.tabs}개 · ${res.rows}줄. ` +
+                      `이제 시트의 '새 기수 준비' 메뉴로 이어 가세요.` +
+                      (res.skipped.length ? ` (담지 않은 탭 ${res.skipped.length}개는 비우기도 건드리지 않습니다)` : ''), 'ok');
+    } catch (err) {
+        console.log('백업 실패:', err);
+        setBackupInfo('백업이 끝나지 않았습니다: ' + err.message, 'fail');
+    } finally {
+        backingUp = false;
+        backupBtn.disabled = false;
+    }
+});
+
+// 중간에 닫으면 끝 표시가 안 남는다. 다시 누르면 되지만, 모르고 닫지는 않게 한다.
+window.addEventListener('beforeunload', (e) => { if (backingUp) e.preventDefault(); });
 
 // ==================== 조별 보기 ====================
 

@@ -40,8 +40,10 @@ let lunchUnreadReason = null;
 //   'sessionDates' v18 이하 (MM/DD 만)
 //   'none'         아무것도 안 줌
 let sessionShape = 'sessions';
+let rosterEmpty = false;      // 새 기수를 준비하며 시트를 비웠다
+let dbWrites = 0;             // DB 에 쓴 요청 수 (어느 표든)
 const gas = createServer((req, res) => {
-  const data = PEOPLE.map(p => ({
+  const data = (rosterEmpty ? [] : PEOPLE).map(p => ({
     id: `${p.name}${p.phone}`, name: p.name, phone: p.phone,
     team: 'Y1', team_no: 1, role: '조원', location: '웨슬리홀', lunch: 'X',
     attendanceByDate: sheetAtt[`${p.name}${p.phone}`] || {},
@@ -84,6 +86,7 @@ const body = (req) => new Promise(r => {
 const db = createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${DB_PORT}`);
   const table = url.pathname.split('/').pop();
+  if (req.method !== 'GET' && req.method !== 'HEAD') dbWrites++;
   const send = (obj, code = 200) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(obj));
@@ -376,6 +379,19 @@ const oldGas = await run();   // 김밥 필드를 아예 안 준다 → 아주 �
 ok('8. 김밥 필드가 아예 없는 옛 GAS 는 따로 안내한다',
    /옛 판입니다/.test(oldGas.out) && !/김밥 탭을 못 읽었습니다/.test(oldGas.out),
    (oldGas.out.match(/.*김밥 건너뜀.*/) || [''])[0].trim());
+
+// ==========================================================================
+// 9. 명단이 비어 있으면 아무것도 쓰지 않는다
+//
+// 표식(A1)을 둔 채 시트를 비우면 '명단 0명' 이 온다. 그대로 가면 이번 기수가 모두 내려가고
+// 김밥이 지워진다.
+// ==========================================================================
+rosterEmpty = true;
+dbWrites = 0;
+const r9 = await run(['--allow-purge']);
+ok('9. 명단이 비었으면 멈춘다 (--allow-purge 여도)', r9.status === 1, `종료코드 ${r9.status}`);
+ok('9. DB 에 아무것도 쓰지 않는다', dbWrites === 0, `${dbWrites}번`);
+ok('9. 왜 멈췄고 무엇을 할지 말한다', /명단이 비어 있습니다/.test(r9.out) && /새 기수 시작/.test(r9.out));
 
 gas.close();
 db.close();

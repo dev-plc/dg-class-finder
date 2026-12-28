@@ -276,6 +276,86 @@ ok("'무렵' 이라고 적는다 — 예약 실행은 밀린다", /무렵/.test(
 
 await page.screenshot({ path: 'tests/.shots/dg-sync-btn.png' });
 
+// --- 기수 마무리 · DB 백업 ---------------------------------------------------
+//
+// 탭마다 나눠 부른다. 끝(finish)까지 가야 시트에 백업 표시가 남고, 그래야 비우기가 열린다 —
+// 중간에 실패했는데 '마쳤다' 고 하면 백업 없이 비우려 들게 된다.
+{
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  const asked = [], TABS = ['출석부(DB)', '과제제출', '출석부(36강)'];
+  let runsReply = { status: 200, body: [] }, onTab = () => null, startReply = null, runsAsked = 0;
+  await p.route('**/rest/v1/**', route => {
+    const url = new URL(route.request().url()), table = url.pathname.split('/').pop();
+    if (table === 'dg_archive') asked.push('줄 내용을 읽었다');
+    if (table === 'dg_archive_runs') { runsAsked++; return route.fulfill({ status: runsReply.status, contentType: 'application/json', body: JSON.stringify(runsReply.body) }); }
+    const body = table === 'dg_members' ? (url.searchParams.get('select') === 'cohort_id' ? [{ cohort_id: COHORT }] : MEMBERS) : table === 'dg_sessions' ? SESSIONS : [];
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await p.route('**/script.google.com/**', route => {
+    const req = route.request();
+    const reply = (o) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, version: 36, ...o }) });
+    if (req.method() !== 'POST') return reply({});
+    const b = JSON.parse(req.postData());
+    asked.push([b.action, b.step, b.tab].filter(Boolean).join(' '));
+    if (b.token !== ADMIN_TOKEN) return reply({ success: false, code: 'admin-required' });
+    if (b.step === 'start') return reply(startReply || { run: 'r1', cohort: COHORT, tabs: TABS, skipped: ['시트2'] });
+    if (b.step === 'finish') return reply({ cohort: COHORT, finishedAt: '2027-01-04T03:00:00Z', tabs: 3, rows: 33 });
+    const special = onTab(b.tab);
+    if (special === 'abort') return route.abort();
+    return reply(special || { tab: b.tab, rows: 11, notes: 0 });
+  });
+  await asAdmin(p);
+  await p.goto(`http://localhost:${PORT}/admin.html`, { waitUntil: 'load' });
+  await p.waitForFunction(() => document.querySelectorAll('.team-card').length > 0, null, { timeout: 20000 });
+  const info = () => p.$eval('#backupInfo', el => ({ text: el.textContent.trim(), cls: el.className }));
+  const chips = () => p.$$eval('#backupTabs li', els => els.map(e => e.textContent));
+  const until = (re) => p.waitForFunction((s) => new RegExp(s).test(document.getElementById('backupInfo').textContent), re, { timeout: 8000 });
+  const press = async () => { asked.length = 0; await p.click('#backupBtn'); await p.waitForFunction(() => !document.getElementById('backupBtn').disabled, null, { timeout: 8000 }); };
+
+  ok('백업: 평소에는 접혀 있고 기록도 안 묻는다', !(await p.locator('#backupBtn').isVisible()) && runsAsked === 0);
+  await p.click('#courseEnd summary');
+  await until('백업한 적이');
+  ok('백업: 한 적이 없으면 없다고 한다', (await chips()).length === 0);
+
+  let dropped = 0;
+  onTab = (t) => (t === '과제제출' && !dropped++ ? 'abort' : null);        // 응답이 한 번 끊겼다
+  await press();
+  const good = await info();
+  ok('백업: 시작 → 탭마다 → 끝 차례로 부르고, 끊긴 탭은 한 번 더 부른다',
+     asked.join(' / ') === ['archive start', 'archive tab 출석부(DB)', 'archive tab 과제제출', 'archive tab 과제제출', 'archive tab 출석부(36강)', 'archive finish'].join(' / '), asked.join(' / '));
+  ok('백업: 끝나면 언제 · 몇 탭 · 몇 줄인지와 뺀 탭을 알린다',
+     good.cls.includes('ok') && /DG-2026 백업을 마쳤습니다/.test(good.text) && /1\. 4\./.test(good.text) && /33줄/.test(good.text) && /담지 않은 탭 1개/.test(good.text), good.text);
+  ok('백업: 탭마다 줄 수를 보여 준다', (await chips()).join() === '출석부(DB) 11줄,과제제출 11줄,출석부(36강) 11줄', (await chips()).join());
+  await p.setViewportSize({ width: 375, height: 760 });
+  ok('백업: 폰에서도 가로로 안 넘친다', await p.evaluate(() => document.getElementById('courseEnd').scrollWidth <= document.getElementById('courseEnd').clientWidth));
+  await p.locator('#courseEnd').screenshot({ path: 'tests/.shots/dg-backup.png' });
+
+  onTab = (t) => (t === '과제제출' ? { success: false, message: "'과제제출' 이 11줄 가운데 9줄만 들어갔습니다. 다시 누르세요." } : null);
+  await press();
+  const bad = await info();
+  ok('백업: 한 탭이라도 안 맞으면 끝내지 않고 까닭을 말한다',
+     bad.cls.includes('fail') && /끝나지 않았습니다.*9줄만/.test(bad.text) && !asked.some(a => /finish|36강/.test(a)), `${bad.text} | ${asked.join(' / ')}`);
+  onTab = () => null;
+
+  startReply = { success: false, version: 35, message: '저장할 출결이 없습니다.' };
+  await press();
+  ok('백업: 옛 스크립트면 무엇을 재배포할지 알린다', /v36 을 재배포/.test((await info()).text), (await info()).text);
+  startReply = { success: false, code: 'admin-required' };
+  await press();
+  ok('백업: 로그인이 만료됐으면 다시 로그인하라고 한다', /다시 로그인/.test((await info()).text));
+
+  const reopen = async () => { await p.click('#courseEnd summary'); await p.click('#courseEnd summary'); };
+  runsReply = { status: 200, body: [{ cohort_id: COHORT, finished_at: '2027-01-04T03:00:00Z', tabs: { '김밥': { rows: 250 } } }] };
+  await reopen(); await until('마지막 백업');
+  ok('백업: 다시 열면 마지막 백업을 보여 준다', /DG-2026/.test((await info()).text) && (await chips()).join() === '김밥 250줄');
+  runsReply = { status: 404, body: { message: 'x' } };
+  await reopen(); await until('dg_archive.sql');
+  ok('백업: 표가 없으면 무엇을 실행할지 알린다', (await info()).cls.includes('fail'));
+  ok('백업: 화면은 담긴 줄 내용을 읽지 않는다', !asked.includes('줄 내용을 읽었다'));
+  await ctx.close();
+}
+
 // --- 자동 새로고침 ----------------------------------------------------------
 //
 // 이 절이 겨누는 버그: 폴링이 dg_members.updated_at 을 보고 있었다. 그런데

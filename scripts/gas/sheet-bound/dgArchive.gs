@@ -4,6 +4,8 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v7 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '새 기수 준비' 메뉴 추가: 보관용에 넣기 · 비우기 ·
+//     새 기수 시작). 비우기는 doGet.js v36 이 남긴 DB 백업 표시가 있어야 열린다
 //   dgArchive v6 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · '4. 공유내용 복사' 추가)
 //   dgArchive v5 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · 빠르게: 손으로 만든 사본은 정렬 전에 수식을
 //     값으로(물어보고) · 머리글만 필요할 때 출석부(DB) 를 통째로 안 읽음 · 걸린 시간을 단계별로 보여 줌)
@@ -33,7 +35,7 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 6;
+var DGA_VERSION = 7;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -52,10 +54,23 @@ var DGA_TZ          = 'Asia/Seoul';
 var DGA_OLD_TAB_PATTERNS = [/^(결석자|출석부)\(\d+강\)$/, /^출석부\(DB\).*(백업|개편)/];
 var DGA_MOVE_BUDGET_MS = 270000;              // 4분 30초. 실행 한도(6분) 전에 멈추고 '한 번 더' 를 알린다
 var DGA_DELETE_BUDGET_MS = 180000;            // 3분. 견주기를 여기서 멈춘다 — 확인 창과 지우기에 쓸 시간을 남긴다
+// 새 기수 준비 — 보관용 · DB 에 담는 탭. doGet.js 의 DG_ARCHIVE_TABS 와 같아야 한다 (주차 사본은 DGA_WEEK_TAB).
+var DGA_KEEP_TABS   = ['출석부(DB)', 'DG신청', '과제제출', '김밥', '하차', '돌봄일정', '일정', 'DG링크'];
+var DGA_CLEAR_TABS  = ['출석부(DB)', 'DG신청', '과제제출', '하차', '돌봄일정'];   // 비우는 탭
+var DGA_FORM_TABS   = ['DG신청', '과제제출'];  // 폼 응답 탭 — 줄을 지우고 수식을 다시 깐다
+var DGA_CARE_TAB    = '돌봄일정';
+var DGA_LUNCH_TAB   = '김밥';
+var DGA_CLEAR_HEADERS = { '과제제출': '아이디', '돌봄일정': '비고' };   // 머리글 줄을 찾는 이름 (나머지는 ID)
+var DGA_DATE_TABS   = ['김밥', '하차'];         // 머리글의 강의명 · 날짜가 출석부(DB) 와 같은 탭 — 새 기수 시작이 같이 바꾼다
+var DGA_PRACTICE    = /연습/;                  // 파일 이름에 이 글자가 있으면 연습용 사본. ⚠️ 진짜 시트 이름에는 쓰지 말 것
+var DGA_CLEAR_WAIT_MS = 30000;                // 표식을 지운 뒤, 막 읽고 있던 동기화가 끝나기를 기다리는 시간
 // ────────────────────────────────────────────────────────────────────
 
 var DGA_PROP_TARGET = 'DG_ARCHIVE_TARGET';    // 보기용 스프레드시트 ID (코드에 적지 않고 여기 기억한다)
 var DGA_PROP_DATES  = 'DG_ARCHIVE_DATES';     // 그 보기용 시트를 지정한 과정의 수업 날짜들
+var DGA_PROP_KEEP   = 'DG_KEEP_TARGET';       // 보관용 스프레드시트 ID
+var DGA_PROP_CLEAR  = 'DG_CLEAR_STATE';       // 비우기가 어디까지 됐나 { cohort, row, col, lastDate, left, rows }
+var DGA_STAMP_KEY   = 'dg_archive_stamp';     // DB 백업 표시 (문서 메타데이터). doGet.js 의 DG_ARCHIVE_STAMP_KEY
 var DGA_WEEKLY_FN   = 'dgaArchiveWeekly';
 
 // ============================================================================
@@ -76,6 +91,14 @@ function dgaAddMenu() {
     .addItem('지난 주차 탭 옮기기 (값만)', 'dgaMoveOldTabs')
     .addItem('옮긴 원본 탭 지우기 (확인 후)', 'dgaDeleteMovedTabs')
     .addItem('점검 (읽기만)', 'dgaCheck')
+    .addToUi();
+  SpreadsheetApp.getUi().createMenu('새 기수 준비')
+    .addItem('보관용 시트 지정 (기수마다 한 번)', 'dgaSetKeep')
+    .addItem('1. 보관용에 넣기 (값만)', 'dgaKeepAll')
+    .addItem('2. 비우기 (확인 후)', 'dgaClearCourse')
+    .addItem('3. 새 기수 시작', 'dgaStartCourse')
+    .addSeparator()
+    .addItem('새 기수 준비 점검 (읽기만)', 'dgaCourseCheck')
     .addToUi();
 }
 
@@ -396,7 +419,7 @@ function dgaMoveReport_(moved, skipped, errors, imports, rest) {
 // 옮길 탭 — 이름이 DGA_OLD_TAB_PATTERNS 중 하나에 맞는 탭 (숨김 탭 포함).
 // 출석부 탭 자체와 **이번 주 사본**(아직 메모를 적는 중이다)은 뺀다.
 function dgaOldTabs_(ss) {
-  var now = dgaThisWeek_(ss).name;
+  var pick = dgaLatest_(dgaHead_(ss).layout), now = pick ? '출석부(' + pick.name + ')' : '';   // 새 기수의 첫 수업 전에는 없다
   return ss.getSheets().filter(function (sh) {
     var n = sh.getName();
     return n !== DGA_ROSTER_TAB && n !== now && DGA_OLD_TAB_PATTERNS.some(function (p) { return p.test(n); });
@@ -715,6 +738,460 @@ function dgaAbsenceFilterClear() {
   var msg = f ? "'" + sheet.getName() + "' 의 필터를 풀었습니다." : '걸린 필터가 없습니다.';
   ss.toast(msg, '필터 해제', 5);
   return msg;
+}
+
+// ============================================================================
+// 새 기수 준비 — 이번 기수를 보관용에 넣고, 시트를 비우고, 새 표식을 적는다
+//
+// 새 기수에도 같은 시트를 쓴다. 순서는 메뉴가 지킨다 — 앞 단계가 안 맞으면 다음이 멈춘다.
+//   0. 관리자 화면 '기수 마무리 · DB 백업'      (dev 계정 독립 프로젝트 v36 이 DB 에 담는다)
+//   1. 보관용에 넣기                            (다른 비공개 스프레드시트에 값만)
+//   2. 비우기                                   (0 · 1 과 **칸마다 같을 때만**)
+//   3. 날짜와 새 명단을 손으로 넣은 뒤 새 기수 시작
+//
+// ⚠️ 비우기는 **표식(A1 'DG-2026')부터 지운다.** 표식을 둔 채 비우면 다음 동기화가 빈 시트를 이번 기수로
+//    읽어 DB 의 김밥 기록을 지우고 명단을 모두 내린다. 표식이 없으면 동기화 · 10분 밀어넣기가 스스로 멈춘다.
+// ⚠️ 보관용은 교역자들이 보는 보기용과 **다른 파일**이어야 한다 — DG신청에 생년월일 · 연락처가 있다.
+// ============================================================================
+
+// 보관용 스프레드시트를 정한다 (기수마다 새 파일 하나)
+function dgaSetKeep() {
+  return dgaTry_('보관용 시트 지정', function (ui, title) {
+    var ss = SpreadsheetApp.getActive(), props = PropertiesService.getScriptProperties();
+    var r = ui.prompt(title,
+      '이번 기수를 통째로 넣어 둘 스프레드시트의 주소(URL)를 붙여 넣으세요.\n' +
+      '⚠️ 생년월일 · 연락처가 들어갑니다. 교역자들이 보는 보기용이 아닌, 비공개 새 시트여야 합니다.', ui.ButtonSet.OK_CANCEL);
+    if (r.getSelectedButton() !== ui.Button.OK) return '취소';
+    var id = dgaSpreadsheetId_(r.getResponseText());
+    if (!id) throw new Error('주소에서 스프레드시트 ID 를 찾지 못했습니다. docs.google.com/spreadsheets/d/… 주소를 붙여 넣으세요.');
+    if (id === ss.getId()) throw new Error('지금 이 출석부 시트의 주소입니다. 다른 스프레드시트의 주소를 넣으세요.');
+    if (id === props.getProperty(DGA_PROP_TARGET)) throw new Error('보기용 시트의 주소입니다. 보관용은 비공개로 따로 만드세요.');
+    var target;
+    try { target = SpreadsheetApp.openById(id); }
+    catch (e) { throw new Error('그 스프레드시트를 열 수 없습니다. 이 계정에 편집 권한이 있는지 확인하세요.\n' + e.message); }
+    props.setProperty(DGA_PROP_KEEP, id);
+    var msg = '보관용 시트: ' + target.getName() + "\n이제 '1. 보관용에 넣기' 를 누르세요." + dgaZoneWarn_(ss, target);
+    ui.alert(title, msg, ui.ButtonSet.OK);
+    return msg;
+  });
+}
+
+function dgaKeepAll() {
+  return dgaTry_('보관용에 넣기', function (ui, title) {
+    var ss = SpreadsheetApp.getActive();
+    var msg = dgaKeepAll_(ss, dgaKeepBook_(), Date.now()).message;
+    ui.alert(title, msg, ui.ButtonSet.OK);
+    return msg;
+  });
+}
+
+// 화면 없이 넣는다. 이미 똑같이 들어 있는 탭은 건너뛴다 — 한도에 걸리면 다시 눌러 이어서 한다.
+function dgaKeepAll_(ss, target, start) {
+  var mark = dgaMark_(ss);
+  if (!mark) throw new Error("'" + DGA_ROSTER_TAB + "' A1 에 기수 표식이 없습니다. 이미 비우기를 시작한 시트입니다.");
+  var other = dgaMark_(target);
+  if (other && other.cohort !== mark.cohort) {
+    throw new Error("보관용 시트에 다른 기수('" + other.cohort + "')가 들어 있습니다. 새 스프레드시트를 만들어 다시 지정하세요.");
+  }
+  var tabs = dgaKeepTabs_(ss), made = [], same = 0, errors = 0;
+  for (var i = 0; i < tabs.length; i++) {
+    var sh = tabs[i], name = sh.getName(), old = target.getSheetByName(name);
+    if (made.length && Date.now() - start > DGA_MOVE_BUDGET_MS) break;
+    var src = dgaTabData_(sh);
+    if (old && !dgaKeepDiff_(src, old)) { same++; continue; }
+    var copy = sh.copyTo(target);
+    try {
+      errors += dgaFreeze_(copy, src.values, src.formulas).errors;
+      if (copy.isSheetHidden()) copy.showSheet();
+      var why = dgaKeepDiff_(src, copy);
+      if (why) throw new Error(why);
+    } catch (e) {
+      try { target.deleteSheet(copy); } catch (e2) {}     // 반쯤 된 탭을 남기지 않는다
+      throw new Error("'" + name + "' 을 넣다 멈췄습니다. 그 앞의 " + made.length + '개는 들어갔습니다.\n' + e.message);
+    }
+    if (old) target.deleteSheet(old);
+    copy.setName(name);
+    made.push(name);
+  }
+  var rest = tabs.length - i;
+  return { made: made, same: same, rest: rest, message:
+    "보관용('" + target.getName() + "')에 넣은 탭 " + made.length + '개' + (made.length ? ': ' + made.join(', ') : '') +
+    (same ? '\n이미 똑같이 들어 있는 탭 ' + same + '개' : '') +
+    (errors ? '\n⚠️ 이 시트에서 이미 오류였던 칸 ' + errors + '개 — 그 값 그대로 넣었습니다.' : '') +
+    (rest ? '\n⏸ 실행 시간이 다 되어 멈췄습니다. 남은 탭 ' + rest + '개 — 메뉴를 한 번 더 누르세요.'
+          : '\n다 넣었습니다. 이 시트는 그대로 있습니다.') };
+}
+
+function dgaClearCourse() {
+  return dgaTry_('비우기', function (ui, title) {
+    var ss = SpreadsheetApp.getActive(), props = PropertiesService.getScriptProperties();
+    var state = dgaClearState_(props), mark = dgaMark_(ss);
+    if (!mark) {
+      if (!state) throw new Error("'" + DGA_ROSTER_TAB + "' A1 에 기수 표식이 없어 어느 기수인지 알 수 없습니다.");
+      if (!state.left.length) throw new Error("이미 비웠습니다 (" + state.cohort + "). 날짜와 새 명단을 넣은 뒤 '3. 새 기수 시작' 을 누르세요.");
+      if (ui.alert(title, state.cohort + ' 비우기가 중간에 멈췄습니다. 남은 탭: ' + state.left.join(', ') + '\n\n이어서 비울까요?',
+                   ui.ButtonSet.YES_NO) !== ui.Button.YES) return '취소';
+    } else {
+      var plan = dgaClearPlan_(ss, dgaKeepBook_(), mark);
+      if (plan.stop.length) throw new Error(plan.stop.join('\n'));
+      var r = ui.prompt(title,
+        mark.cohort + ' 를 비웁니다. ' + (plan.stamp.practice ? '연습용 사본이라 DB 백업은 보지 않고, 보관용과 같은 것만 확인했습니다.'
+          : 'DB 백업(' + dgaWhenText_(plan.stamp.at) + ') · 보관용과 칸마다 같은 것을 확인했습니다.') + '\n\n' +
+        plan.tabs.map(function (t) { return '· ' + t.name + ' ' + t.cells + '칸'; }).join('\n') +
+        '\n\n머리글 · 수식 · 서식 · 날짜는 남습니다. 비우는 동안 이 시트를 고치지 마세요 (1~2분).\n' +
+        "비우려면 '" + mark.cohort + "' 를 그대로 적으세요.", ui.ButtonSet.OK_CANCEL);
+      if (r.getSelectedButton() !== ui.Button.OK) return '취소 — 비운 것이 없습니다.';
+      if (String(r.getResponseText()).trim().toUpperCase() !== mark.cohort) throw new Error('적은 글자가 달라 비우지 않았습니다.');
+      // 창이 떠 있는 동안 누가 고쳤을 수 있다. 지우기 직전에 한 번 더 본다.
+      plan.tabs.forEach(function (t) {
+        if (dgaDigestOf_(dgaTabData_(ss.getSheetByName(t.name))) !== plan.stamp.tabs[t.name]) {
+          throw new Error("'" + t.name + "' 이 방금 바뀌었습니다. 비우지 않았습니다. DB 백업부터 다시 하세요.");
+        }
+      });
+      state = { cohort: mark.cohort, row: mark.row, col: mark.col, lastDate: plan.lastDate,
+                left: plan.tabs.map(function (t) { return t.name; }), rows: {} };
+      DGA_FORM_TABS.forEach(function (n) { state.rows[n] = ss.getSheetByName(n).getMaxRows(); });
+      props.setProperty(DGA_PROP_CLEAR, JSON.stringify(state));
+      ss.getSheetByName(DGA_ROSTER_TAB).getRange(mark.row, mark.col).setValue('');
+      SpreadsheetApp.flush();
+      Utilities.sleep(DGA_CLEAR_WAIT_MS);                 // 막 시작한 동기화가 옛 표식으로 다 읽어 갈 때까지
+    }
+    var msg = dgaClearRun_(ss, props, state);
+    ui.alert(title, msg, ui.ButtonSet.OK);
+    return msg;
+  });
+}
+
+// 비워도 되는가. stop 에 까닭이 하나라도 있으면 안 비운다. 값은 적지 않고 칸 주소 · 수만 알린다.
+function dgaClearPlan_(ss, target, mark) {
+  var stamp = dgaPractice_(ss, mark) || dgaStamp_(ss), stop = [], tabs = [];
+  if (!stamp || stamp.cohort !== mark.cohort) {
+    return { stop: ["DB 백업이 없습니다. 관리자 화면에서 '기수 마무리 · DB 백업' 을 먼저 하세요."], tabs: [], stamp: stamp };
+  }
+  dgaKeepTabs_(ss).forEach(function (sh) {
+    var n = sh.getName();
+    if (!stamp.tabs[n]) stop.push("· '" + n + "' — DB 백업에 없습니다. DB 백업을 다시 하세요.");
+    if (!target.getSheetByName(n)) stop.push("· '" + n + "' — 보관용에 없습니다. '1. 보관용에 넣기' 를 다시 누르세요.");
+  });
+  DGA_CLEAR_TABS.forEach(function (n) {
+    var sh = ss.getSheetByName(n);
+    if (!sh) { stop.push("· '" + n + "' 탭이 없습니다."); return; }
+    var area = dgaClearArea_(sh);
+    if (!area.cells) return;                              // 이미 비어 있다
+    tabs.push({ name: n, cells: area.cells });
+    if (dgaDigestOf_(area.data) !== stamp.tabs[n]) { stop.push("· '" + n + "' — DB 백업 뒤에 바뀌었습니다. DB 백업과 보관용에 넣기를 다시 하세요."); return; }
+    var copy = target.getSheetByName(n), why = copy && dgaKeepDiff_(area.data, copy);
+    if (why) stop.push("· '" + n + "' — 보관용과 다릅니다: " + why);
+  });
+  if (!tabs.length) stop.push('비울 내용이 없습니다.');
+  if (stop.length) stop.unshift('아직 비울 수 없습니다. 아무것도 바꾸지 않았습니다.');
+  var dates = dgaHead_(ss).layout.dates;
+  return { stop: stop, tabs: tabs, stamp: stamp, lastDate: dates[dates.length - 1].date };
+}
+
+// 남은 탭을 차례로 비운다. 탭 하나가 끝날 때마다 적어 두어, 중간에 멈추면 그다음부터 이어 간다.
+function dgaClearRun_(ss, props, state) {
+  var done = [], start = Date.now();
+  while (state.left.length) {
+    if (done.length && Date.now() - start > DGA_DELETE_BUDGET_MS) {
+      return '비운 탭: ' + done.join(', ') + '\n⏸ 실행 시간이 다 되어 멈췄습니다. 남은 탭 ' + state.left.join(', ') + " — '2. 비우기' 를 한 번 더 누르세요.";
+    }
+    var name = state.left[0], sh = ss.getSheetByName(name);
+    if (DGA_FORM_TABS.indexOf(name) === -1) dgaClearTyped_(sh);
+    else dgaClearForm_(sh, state.rows[name]);
+    SpreadsheetApp.flush();
+    done.push(name);
+    state.left.shift();
+    props.setProperty(DGA_PROP_CLEAR, JSON.stringify(state));
+  }
+  return state.cohort + ' 를 비웠습니다: ' + done.join(', ') +
+    '\n\n이제 할 일\n  1. 출석부(DB) 의 강의명 · 날짜를 새 기수로 고칩니다 (' + DGA_DATE_TABS.join(' · ') + ' 탭은 저절로 바뀝니다)\n' +
+    '  2. 새 명단(Team · ID · role)을 넣습니다\n  3. DG링크 의 안내방 주소, 일정 · 돌봄일정 의 날짜를 새 기수로 바꿉니다\n' +
+    "  4. '3. 새 기수 시작' 을 누릅니다\n" +
+    '그때까지 앱은 지난 기수를 보여 주고, 자동 동기화는 멈춰 있습니다 (GitHub 에 실패로 떠도 정상입니다).';
+}
+
+// 새 표식을 적는다. 그 전에 날짜 · 명단을 살핀다 — 표식을 적는 순간 동기화가 이 시트를 새 기수로 읽어 간다.
+function dgaStartCourse() {
+  return dgaTry_('새 기수 시작', function (ui, title) {
+    var ss = SpreadsheetApp.getActive(), props = PropertiesService.getScriptProperties();
+    var state = dgaClearState_(props), mark = dgaMark_(ss);
+    if (mark) throw new Error("이미 표식이 있습니다: '" + mark.cohort + "'");
+    if (!state) throw new Error("'2. 비우기' 를 먼저 하세요.");
+    if (state.left.length) throw new Error("비우기가 아직 안 끝났습니다. '2. 비우기' 를 한 번 더 누르세요.");
+    var look = dgaStartLook_(ss, state);
+    if (look.stop.length) throw new Error(look.stop.join('\n') + '\n\n고친 뒤 다시 누르세요.');
+    if (ui.alert(title, look.summary + (look.warn.length ? '\n\n⚠️ 확인하세요\n' + look.warn.join('\n') : '') +
+                 "\n\n표식 '" + look.cohort + "' 를 적고 새 기수를 시작할까요?", ui.ButtonSet.YES_NO) !== ui.Button.YES) return '취소';
+    // 표식보다 먼저. 표식이 있으면 동기화가 읽어 가는데, 그때 김밥 날짜가 지난 기수면 김밥이 엉뚱한 주에 들어간다.
+    DGA_DATE_TABS.forEach(function (n) { dgaCopyDates_(ss, n); });
+    var lunch;
+    try { lunch = dgaLunchFormulas_(ss); }
+    catch (e) { lunch = '⚠️ 김밥 탭 수식을 맞추지 못했습니다: ' + e.message; }
+    SpreadsheetApp.flush();
+    ss.getSheetByName(DGA_ROSTER_TAB).getRange(state.row, state.col).setValue(look.cohort);
+    props.deleteProperty(DGA_PROP_CLEAR);
+    var msg = "'" + look.cohort + "' 를 시작했습니다.\n" + DGA_DATE_TABS.join(' · ') + ' 탭의 강의명 · 날짜도 바꿨습니다.\n' + lunch + "\n\n관리자 화면에서 '시트에서 지금 가져오기' 를 누르면 앱이 새 기수로 바뀝니다.\n" +
+              "매주 내보내기를 쓰려면 '보기용 시트 지정' 을 새 기수 것으로 다시 하세요.";
+    ui.alert(title, msg, ui.ButtonSet.OK);
+    return msg;
+  });
+}
+
+function dgaStartLook_(ss, state) {
+  var src = dgaRead_(ss), layout = src.layout, d = layout.dates, stop = [], warn = [];
+  for (var i = 1; i < d.length; i++) {
+    if (d[i].date <= d[i - 1].date) { stop.push('· 날짜가 차례대로가 아닙니다: ' + d[i - 1].date + ' 다음에 ' + d[i].date); break; }
+  }
+  if (d[0].date <= state.lastDate) stop.push('· 첫 수업(' + d[0].date + ')이 지난 기수 마지막 수업(' + state.lastDate + ')보다 뒤여야 합니다.');
+  var cohort = 'DG-' + d[0].date.slice(0, 4);
+  if (cohort === state.cohort) stop.push("· 표식이 지난 기수와 같아집니다 ('" + cohort + "'). 출석부(DB) 의 날짜를 확인하세요.");
+
+  var head = src.values[layout.head].map(function (v) { return String(v).trim().toLowerCase(); });
+  var idCol = head.indexOf(DGA_ID_HEADER.toLowerCase()), teamCol = head.indexOf('team'), roleCol = head.indexOf('role');
+  var seen = {}, bad = [], twice = [], noTeam = [], lead = {}, people = 0, left = 0;
+  for (var r = layout.head + 1; r < src.values.length; r++) {
+    var row = src.values[r];
+    d.forEach(function (x) { if (row[x.col] !== '' && row[x.col] !== false) left++; });
+    var id = String(row[idCol]).replace(/\s+/g, '').normalize('NFC');
+    if (!id) continue;
+    people++;
+    if (!/^\D+\d{4}$/.test(id)) bad.push(r + 1);
+    if (seen[id]) twice.push(r + 1);
+    seen[id] = true;
+    var team = teamCol === -1 ? '' : String(row[teamCol]).trim();
+    if (!team) noTeam.push(r + 1);
+    else lead[team] = lead[team] || (roleCol !== -1 && /조장/.test(String(row[roleCol])));
+  }
+  var rows = function (list) { return list.slice(0, 8).join(', ') + '행' + (list.length > 8 ? ' 외 ' + (list.length - 8) + '곳' : ''); };
+  if (!people) stop.push('· 명단(ID)이 비어 있습니다.');
+  if (bad.length) stop.push("· ID 가 '이름+뒤 4자리' 가 아닙니다: " + rows(bad));
+  if (twice.length) stop.push('· 같은 ID 가 두 번 있습니다: ' + rows(twice));
+  if (left) stop.push('· 새 날짜 아래에 출석 값이 ' + left + '칸 남아 있습니다.');
+  if (noTeam.length) warn.push('· 조(Team)가 빈 사람: ' + rows(noTeam));
+  var teams = Object.keys(lead), alone = teams.filter(function (t) { return !lead[t]; });
+  if (alone.length) warn.push('· 조장이 없는 조: ' + alone.join(', '));
+  var weeks = ss.getSheets().map(function (sh) { return sh.getName(); }).filter(function (n) { return DGA_WEEK_TAB.test(n); });
+  if (weeks.length) {
+    stop.push('· 지난 기수의 주차 탭이 남아 있습니다: ' + weeks.slice(0, 5).join(', ') + (weeks.length > 5 ? ' 외 ' + (weeks.length - 5) + '개' : '') +
+              "\n  그대로 두면 새 기수의 같은 강의에서 지난 명단이 쓰입니다. 보관용에 있으니 이 시트에서는 지우세요.");
+  }
+  var more = d.length - dgaDateHead_(ss, DGA_LUNCH_TAB).cols.length;
+  if (more > 0) warn.push('· 수업이 지난 기수보다 ' + more + '번 많습니다 — 시작한 뒤 김밥 탭 맨 위 합계 수식을 오른쪽 끝까지 끌어 주세요.');
+  var stamp = dgaStamp_(ss), links = ss.getSheetByName('DG링크');
+  if (stamp && links && dgaDigestOf_(dgaTabData_(links)) === stamp.tabs['DG링크']) {
+    warn.push('· DG링크 가 지난 기수 그대로입니다 — 이대로면 새 조원에게 지난 기수 안내방이 보입니다.');
+  }
+  if (stop.length) stop.unshift('아직 시작할 수 없습니다.');
+  return { stop: stop, warn: warn, cohort: cohort,
+           summary: '수업 ' + d.length + '번 (' + d[0].date + ' ~ ' + d[d.length - 1].date + ') · ' + teams.length + '조 ' + people + '명' };
+}
+
+// 지금 어디까지 했나. 아무것도 쓰지 않는다.
+function dgaCourseCheck() {
+  return dgaTry_('새 기수 준비 점검', function (ui, title) {
+    var ss = SpreadsheetApp.getActive(), props = PropertiesService.getScriptProperties();
+    var mark = dgaMark_(ss), stamp = dgaStamp_(ss), state = dgaClearState_(props), L = ['dgArchive v' + DGA_VERSION];
+    if (DGA_PRACTICE.test(ss.getName())) L.push("연습용 사본입니다 (파일 이름에 '연습') — DB 백업을 확인하지 않습니다");
+    L.push('기수 표식: ' + (mark ? mark.cohort : '없음 (동기화가 멈춰 있습니다)'));
+    L.push('DB 백업: ' + (stamp ? stamp.cohort + ' · ' + dgaWhenText_(stamp.at) + ' · 탭 ' + Object.keys(stamp.tabs).length + '개' : '아직 없음'));
+    L.push('보관용 시트: ' + (props.getProperty(DGA_PROP_KEEP) ? dgaKeepBook_().getName() : '아직 지정 안 함'));
+    if (state) L.push('비우기: ' + state.cohort + (state.left.length ? ' · 남은 탭 ' + state.left.join(', ') : ' · 끝남'));
+    if (mark && (stamp || DGA_PRACTICE.test(ss.getName())) && props.getProperty(DGA_PROP_KEEP)) {
+      var plan = dgaClearPlan_(ss, dgaKeepBook_(), mark);
+      L.push(plan.stop.length ? plan.stop.join('\n') : '✅ 비울 수 있습니다: ' + plan.tabs.map(function (t) { return t.name + ' ' + t.cells + '칸'; }).join(' · '));
+    }
+    if (!mark && state && !state.left.length) {
+      var look = dgaStartLook_(ss, state);
+      L.push(look.stop.length ? look.stop.join('\n') : '✅ 새 기수를 시작할 수 있습니다: ' + look.summary);
+      if (look.warn.length) L.push(look.warn.join('\n'));
+    }
+    var msg = L.join('\n');
+    ui.alert(title, msg, ui.ButtonSet.OK);
+    return msg;
+  });
+}
+
+// ── 새 기수 준비의 도우미 ──
+
+function dgaKeepBook_() {
+  var id = PropertiesService.getScriptProperties().getProperty(DGA_PROP_KEEP);
+  if (!id) throw new Error("보관용 시트가 아직 없습니다. '보관용 시트 지정' 을 먼저 하세요.");
+  return SpreadsheetApp.openById(id);
+}
+
+function dgaKeepTabs_(ss) {
+  return ss.getSheets().filter(function (sh) { return DGA_KEEP_TABS.indexOf(sh.getName()) !== -1 || DGA_WEEK_TAB.test(sh.getName()); });
+}
+
+// 기수 표식이 적힌 칸 (윗 6행 · 왼쪽 12열). doGet.js 의 DG_currentCohort 와 같은 규칙이다.
+function dgaMark_(ss) {
+  var sheet = ss.getSheetByName(DGA_ROSTER_TAB);
+  if (!sheet) return null;
+  var top = sheet.getRange(1, 1, Math.min(6, sheet.getMaxRows()), Math.min(12, sheet.getMaxColumns())).getValues();
+  for (var r = 0; r < top.length; r++) {
+    for (var c = 0; c < top[r].length; c++) {
+      var v = String(top[r][c]).trim();
+      if (/^DG[-\s]?\d{4}$/i.test(v) || /^\d+\s*기$/.test(v)) return { cohort: v.replace(/\s+/g, '').toUpperCase(), row: r + 1, col: c + 1 };
+    }
+  }
+  return null;
+}
+
+// DB 백업이 끝나며 남긴 표시 { run, cohort, at, tabs: { 탭: 지문 } }. 없으면 null
+function dgaStamp_(ss) {
+  var m = ss.getDeveloperMetadata().filter(function (x) { return x.getKey() === DGA_STAMP_KEY; })[0];
+  return m ? JSON.parse(m.getValue()) : null;
+}
+
+// 연습용 사본(파일 이름에 '연습')이면 지금 내용을 백업된 것으로 친다. DB 백업은 진짜 시트만 담고, 파일을 복사하면
+// 백업 표시가 따라오지 않을 수 있어 이것이 없으면 사본에서 미리 돌려 볼 수 없다. 앱 · 동기화는 사본을 읽지 않는다.
+function dgaPractice_(ss, mark) {
+  if (!DGA_PRACTICE.test(ss.getName())) return null;
+  var tabs = {};
+  dgaKeepTabs_(ss).forEach(function (sh) { tabs[sh.getName()] = dgaDigestOf_(dgaTabData_(sh)); });
+  return { practice: true, cohort: mark.cohort, at: new Date().toISOString(), tabs: tabs };
+}
+
+function dgaClearState_(props) { return JSON.parse(props.getProperty(DGA_PROP_CLEAR) || 'null'); }
+
+function dgaWhenText_(iso) { return Utilities.formatDate(new Date(iso), DGA_TZ, 'yyyy-MM-dd HH:mm'); }
+
+function dgaDigestOf_(t) { return dgaTypedDigest_(t.values, t.formulas, t.notes); }   // t = dgaTabData_ 가 읽은 것
+
+// **손으로 적은 칸**(수식이 아닌 칸)과 셀 노트의 지문.
+// ⚠️ doGet.js 의 DG_typedDigest_ 와 **글자까지 같은 내용**이어야 한다. 한쪽만 고치면 비우기가 늘 멈춘다.
+function dgaTypedDigest_(values, formulas, notes) {
+  var parts = [];
+  for (var r = 0; r < values.length; r++) {
+    for (var c = 0; c < values[r].length; c++) {
+      var v = values[r][c];
+      if (formulas[r][c] === '' && v !== '' && v !== false) {
+        parts.push(r + ',' + c + '=' + (v instanceof Date ? 'D' + v.getTime() : typeof v + ':' + v));
+      }
+      if (notes[r][c]) parts.push(r + ',' + c + '#' + notes[r][c]);
+    }
+  }
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, parts.join('\n'), Utilities.Charset.UTF_8));
+}
+
+// 원본(a = dgaTabData_ 가 읽은 것)과 보관용 사본이 다른 점. 없으면 ''. 수식 칸은 견주지 않는다 — 나이처럼 날마다 바뀌고, 비우지도 않는다.
+function dgaKeepDiff_(a, copy) {
+  var b = dgaTabData_(copy);
+  if (b.formulas.some(function (row) { return row.some(function (f) { return f !== ''; }); })) return '보관용 탭에 수식이 있습니다';
+  var typed = function (t) {
+    return t.map(function (row, r) { return row.map(function (v, c) { return a.formulas[r] && a.formulas[r][c] ? '' : v; }); });
+  };
+  var tell = function (what, d) { return what + ' ' + d.n + '칸 (' + d.at.join(', ') + (d.n > d.at.length ? ' …' : '') + ')'; };
+  var diff = dgaDiff_(typed(a.values), typed(b.values));
+  if (diff.n) return tell('값', diff);
+  diff = dgaDiff_(a.notes, b.notes);
+  return diff.n ? tell('셀 노트', diff) : '';
+}
+
+// 비울 자리: 머리글 줄 아래 · from 열부터 오른쪽의 '손으로 적은 칸'. cells = 지금 차 있는 칸(노트 포함)
+//   돌봄일정은 날짜 · 강의명을 남기고 사람 쪽('비고' 부터)만 비운다.
+function dgaClearArea_(sheet) {
+  var name = sheet.getName(), t = dgaTabData_(sheet), key = DGA_CLEAR_HEADERS[name] || DGA_ID_HEADER, head = -1, col = -1;
+  for (var i = 0; i < Math.min(10, t.values.length) && head === -1; i++) {
+    col = t.values[i].map(function (v) { return String(v).trim().toLowerCase(); }).indexOf(key.toLowerCase());
+    if (col !== -1) head = i;
+  }
+  if (head === -1) throw new Error("'" + name + "' 의 위 10줄에서 '" + key + "' 머리글을 찾지 못했습니다.");
+  var from = name === DGA_CARE_TAB ? col : 0, cells = 0;
+  for (var r = head + 1; r < t.values.length; r++) {
+    for (var c = from; c < t.values[r].length; c++) {
+      if ((t.formulas[r][c] === '' && t.values[r][c] !== '' && t.values[r][c] !== false) || t.notes[r][c]) cells++;
+    }
+  }
+  return { head: head, from: from, cells: cells, data: t };
+}
+
+// 수식 칸을 건너뛰고 비운다 (열마다 이어진 덩어리로)
+function dgaClearTyped_(sheet) {
+  var a = dgaClearArea_(sheet), v = a.data.values, f = a.data.formulas;
+  for (var c = a.from; c < v[0].length; c++) {
+    for (var r = a.head + 1; r < v.length; r++) {
+      if (f[r][c] !== '') continue;
+      var top = r, any = false;
+      while (r < v.length && f[r][c] === '') { if (v[r][c] !== '') any = true; r++; }
+      if (any) sheet.getRange(top + 1, c + 1, r - top, 1).clearContent();
+    }
+  }
+  if (v.length > a.head + 1) sheet.getRange(a.head + 2, a.from + 1, v.length - a.head - 1, v[0].length - a.from).clearNote();
+}
+
+// 폼 응답 탭은 **줄을 지운다.** 내용만 비우면 폼이 옛 마지막 줄 다음부터 이어 쓴다.
+// 줄마다 깔려 있던 수식(조 찾기 등)은 첫 줄에 모아 두었다가 원래 줄 수(rows)만큼 다시 깐다 — 어디서 멈춰도 다시 돌리면 이어진다.
+// 새 줄을 **먼저 넣고** 옛 줄을 지운다. 거꾸로 하면 이 탭을 가리키는 수식 · 조건부 서식의 범위가 한 줄로 줄어든다.
+function dgaClearForm_(sheet, rows) {
+  var a = dgaClearArea_(sheet), f = a.data.formulas, first = a.head + 2, max = f.length, cols = f[0].length, keep = [];
+  if (max < first) { sheet.insertRowsAfter(max, 1); max = first; }
+  for (var c = 0; c < cols; c++) {
+    var r = f.length - 1;
+    while (r >= first - 1 && f[r][c] === '') r--;         // 그 열에서 가장 아래에 깔린 수식이 본이다
+    var top = sheet.getRange(first, c + 1);
+    if (r < first - 1) { top.clearContent(); continue; }
+    if (r > first - 1) sheet.getRange(r + 1, c + 1).copyTo(top, SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
+    keep.push(c + 1);
+  }
+  sheet.getRange(first, 1, 1, cols).clearNote();
+  if (rows > first) sheet.insertRowsAfter(first, rows - first);
+  var over = sheet.getMaxRows() - Math.max(rows, first);
+  if (over > 0) sheet.deleteRows(Math.max(rows, first) + 1, over);
+  if (rows <= first) return;
+  keep.forEach(function (c) {
+    sheet.getRange(first, c).copyTo(sheet.getRange(first + 1, c, rows - first, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
+  });
+}
+
+// ID 가 적힌 머리글 줄(0부터)과 날짜 열들(0부터). '.note' 가 없는 탭(김밥 · 하차)도 읽는다.
+function dgaDateHead_(ss, name) {
+  var sheet = ss.getSheetByName(name), tz = ss.getSpreadsheetTimeZone(), head = -1, cols = [];
+  if (!sheet) throw new Error("'" + name + "' 탭이 없습니다.");
+  var top = sheet.getRange(1, 1, Math.min(10, sheet.getMaxRows()), sheet.getMaxColumns()).getValues();
+  for (var i = 0; i < top.length && head === -1; i++) {
+    if (top[i].some(function (v) { return String(v).trim().toLowerCase() === DGA_ID_HEADER.toLowerCase(); })) head = i;
+  }
+  if (head < 1) throw new Error("'" + name + "' 의 위 10줄에서 '" + DGA_ID_HEADER + "' 머리글을 찾지 못했습니다.");
+  top[head].forEach(function (v, c) { if (dgaParseDate_(v, tz)) cols.push(c); });
+  if (!cols.length) throw new Error("'" + name + "' 의 머리글 줄에 날짜가 없습니다.");
+  return { sheet: sheet, head: head, cols: cols };
+}
+
+// 출석부(DB) 의 강의명 · 날짜 두 줄을 그 탭의 날짜 자리에 그대로 옮긴다. 수업이 줄었으면 남는 옛 날짜는 지운다.
+function dgaCopyDates_(ss, name) {
+  var from = dgaDateHead_(ss, DGA_ROSTER_TAB), to = dgaDateHead_(ss, name);
+  var a = from.cols[0], b = to.cols[0], n = from.cols[from.cols.length - 1] - a + 1, old = to.cols[to.cols.length - 1] - b + 1;
+  var short = b + n - to.sheet.getMaxColumns();
+  if (short > 0) to.sheet.insertColumnsAfter(to.sheet.getMaxColumns(), short);
+  from.sheet.getRange(from.head, a + 1, 2, n)
+    .copyTo(to.sheet.getRange(to.head, b + 1, 2, n), SpreadsheetApp.CopyPasteType.PASTE_VALUES, false);
+  if (old > n) to.sheet.getRange(to.head, b + n + 1, 2, old - n).clearContent();
+}
+
+// 김밥 탭: 날짜 열의 수식을 하나로 맞춘다. 1강~9강 열은 옛 수식('1차(시작일)' 을 보는 것)이라 신청이 0 으로 나왔다.
+// 본은 '3월' 과 '5강만' 을 다 읽는 가장 오른쪽 열이다.
+function dgaLunchFormulas_(ss) {
+  var h = dgaDateHead_(ss, DGA_LUNCH_TAB), sheet = h.sheet, head = h.head, last = head, src = null;
+  var f = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).getFormulas();
+  var good = function (x) { return /"만"/.test(x); };
+  for (var c = h.cols[0]; c < f[0].length; c++) {          // 새 기수의 수업이 줄었어도 옛 열에서 본을 찾는다
+    for (var r = head + 1; r < f.length; r++) {
+      if (!f[r][c]) continue;
+      last = Math.max(last, r);
+      if (good(f[r][c]) && (!src || src.c !== c)) src = { r: r, c: c };
+    }
+  }
+  if (!src) throw new Error("'5강만' 을 읽는 수식이 있는 열을 찾지 못했습니다.");
+  var old = h.cols.filter(function (c) {
+    for (var r = head + 1; r <= last; r++) if (!good(f[r][c])) return true;
+    return false;
+  });
+  old.forEach(function (c) {
+    sheet.getRange(src.r + 1, src.c + 1).copyTo(sheet.getRange(head + 2, c + 1, last - head, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
+  });
+  return '김밥 탭: 날짜 ' + h.cols.length + '열 가운데 ' + old.length + '열의 수식을 ' + dgaCol_(src.c + 1) + '열과 같게 맞췄습니다.';
 }
 
 // ============================================================================

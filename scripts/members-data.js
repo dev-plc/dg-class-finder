@@ -19,8 +19,8 @@
 // 고친 칸은 저장할 때 GAS 가 '본 값(seen)' 과 견주어 지킨다 (saveAttendance).
 
 // import 에 붙은 ?v= 는 캐시 무효화용이다. 이 파일들을 고치면 번호를 함께 올린다.
-import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=141';
-import { getAdminToken } from './admin-auth.js?v=141';
+import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=142';
+import { getAdminToken } from './admin-auth.js?v=142';
 
 export const MODULE_VERSION = 'dg members-data v2 (Supabase 조회·출석 읽기 + GAS 출석 쓰기)';
 
@@ -1468,6 +1468,56 @@ export async function requestSheetSync() {
     success: !!result.success,
     message: result.success ? (result.message || '') : gasFailureMessage(result, '요청 실패'),
   };
+}
+
+/**
+ * 기수 마무리 백업 — 시트의 탭을 줄 그대로 DB 에 담는다 (GAS v36 · supabase/dg_archive.sql).
+ *
+ * 탭마다 나눠 부른다. 한 번에 하면 GAS 실행 한도(6분)에 걸린다. 같은 탭을 다시 불러도
+ * 겹치지 않으므로(지우고 다시 넣는다), 응답이 끊긴 탭은 한 번 더 부른다.
+ *
+ * @param {(p: { tab: string, rows?: number, index: number, total: number }) => void} [onTab]
+ *   탭을 시작할 때와 끝낼 때(rows 가 있다) 부른다
+ * @returns {Promise<{ cohort: string, finishedAt: string, tabs: number, rows: number, skipped: string[] }>}
+ */
+export async function backupCourse(onTab = () => {}) {
+  const call = async (msg) => {
+    const token = await adminTokenOrNull();
+    const res = await fetch(GAS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'archive', ...msg, ...(token ? { token } : {}) }),
+    });
+    const result = await res.json();
+    if (result.success) return result;
+    const err = new Error(!(result.version >= 36)
+      ? '스크립트가 아직 옛 버전입니다. doGet.js v36 을 재배포한 뒤 다시 누르세요 (dev 계정 독립 프로젝트).'
+      : gasFailureMessage(result, '백업하지 못했습니다.'));
+    err.refused = true;      // GAS 가 까닭을 말했다 — 다시 불러도 같다
+    throw err;
+  };
+
+  const { run, tabs, skipped } = await call({ step: 'start' });
+  for (const [index, tab] of tabs.entries()) {
+    onTab({ tab, index, total: tabs.length });
+    let done;
+    try {
+      done = await call({ step: 'tab', run, tab });
+    } catch (err) {
+      if (err.refused) throw err;
+      done = await call({ step: 'tab', run, tab });
+    }
+    onTab({ tab, rows: done.rows, index, total: tabs.length });
+  }
+  const end = await call({ step: 'finish', run });
+  return { cohort: end.cohort, finishedAt: end.finishedAt, tabs: end.tabs, rows: end.rows, skipped: skipped || [] };
+}
+
+/** 마지막으로 **끝난** 백업. 없으면 null. 줄 내용(dg_archive)은 읽지 않는다 — 연락처가 있다. */
+export async function getLastBackup() {
+  const [row] = await sbSelect(
+    'dg_archive_runs?select=cohort_id,finished_at,tabs&finished_at=not.is.null&order=started_at.desc&limit=1');
+  return row ? { cohort: row.cohort_id, finishedAt: row.finished_at, tabs: row.tabs || {} } : null;
 }
 
 async function adminTokenOrNull() {

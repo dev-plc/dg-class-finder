@@ -122,7 +122,7 @@ const post = (body) => {
 };
 const cell = (id) => values.find(r => r[0] === id)[5];
 
-ok('GAS 버전 35', gas.DG_VERSION === 35, String(gas.DG_VERSION));
+ok('GAS 버전 36', gas.DG_VERSION === 36, String(gas.DG_VERSION));
 
 // --- 1. 시트 O · 화면은 빈칸으로 봤다 · 보낸 값 X → 덮지 않는다 -------------------
 resetSheet();
@@ -312,6 +312,15 @@ values[1][2] = '조';          // 머리글이 'team' 이 아니다
 res = oneX(BLANK_Y1);
 ok('team · role 열이 없으면 거절한다 (열어 두지 않는다)',
    res.code === 'not-tutor' && /team/.test(res.message) && writes.length === 0, JSON.stringify(res));
+
+// 기수 마무리 백업(v36)도 관리자만. 담는 내용은 verify-gas-archive 가 시트 쪽과 이어서 본다.
+for (const [who, token] of [['토큰 없음', undefined], ['관리자 표시 없음', 'guest-token'], ['가짜 표시', 'fake-meta-token'], ['엉뚱한 토큰', 'nope']]) {
+  for (const step of ['start', 'tab', 'finish']) {
+    res = post({ action: 'archive', step, tab: '출석부(DB)', run: '00000000-0000-0000-0000-000000000000', token });
+    if (res.code !== 'admin-required') break;
+  }
+  ok(`백업은 관리자만 — ${who}`, res.success === false && res.code === 'admin-required', JSON.stringify(res));
+}
 
 // --- Supabase 속성이 없으면 확인할 길이 없다 → 거절 (열어 두지 않는다) -----------
 delete PROPS.DG_SUPABASE_URL;

@@ -7,12 +7,16 @@
 // 메모는 사본에만 있다 — 출석부(DB) 가 그 이름으로 나가 메모를 덮으면 안 되고, 출석부(DB) 에는 필터 · 정렬이
 // 걸리면 안 된다 (행 순서가 앱의 조원 차례다). A2 를 과제제출.gs 가 출석 열로 착각하지 않는지도 본다.
 //
+// 새 기수 준비 흐름: DB 백업(doGet.js v36) → 보관용 → 비우기 → 새 기수 시작. 두 프로젝트의 코드를 같은 가짜 시트
+// 위에서 이어 돌린다 — 백업 표시(지문)를 한쪽이 적고 다른 쪽이 읽으므로, 따로 보면 어긋난 것을 못 본다.
+//
 // verify-gas-lunch 처럼 구글 전역만 가짜로 채워 코드를 그대로 돌린다. 실제 시트가 아니다.
 // 탭 이름 · 명단은 지어낸 것이다.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { createHash, randomUUID } from 'node:crypto';
 import { ROOT, makeReporter, launch } from './lib/harness.mjs';
 
 const { ok, done } = makeReporter('출석부 보관');
@@ -35,6 +39,11 @@ const makeFilter = (sh, top) => ({
     at.forEach((i, k) => { sh.values[i] = rows[k]; });
   },
 });
+const shiftRefs = (f, dr, dc) => f.replace(/(\$?)\b([A-Z]{1,2})(\$?)(\d+)\b/g, (_, a, col, b, row) => {
+  let n = colNo(col) + 1 + (a ? 0 : dc), l = '';
+  for (; n > 0; n = Math.floor((n - 1) / 26)) l = String.fromCharCode(65 + ((n - 1) % 26)) + l;
+  return a + l + b + (Number(row) + (b ? 0 : dr));
+});
 class Sheet {
   constructor(ss, name, values, { formulas, notes, hidden = false } = {}) {
     const blank = () => values.map(row => row.map(() => ''));
@@ -50,8 +59,20 @@ class Sheet {
   getFilter() { return this.filter || null; }
   isSheetHidden() { return this.hidden; }
   showSheet() { this.hidden = false; }
-  getRange(r, c, nr, nc) {
+  // 줄 · 열 넣고 빼기 (새 기수 준비). 구글처럼 머리글만 남기고 다 지우는 것은 막는다
+  deleteRows(at, n) {
+    if (this.locked) throw new Error('보호된 시트');
+    if (at - 1 + n > this.values.length) throw new Error('없는 줄');
+    for (const t of [this.values, this.formulas, this.notes]) t.splice(at - 1, n);
+    if (this.ref) { const [a, b] = this.ref, gone = (x) => Math.max(0, Math.min(x, at + n) - at); this.ref = [a - gone(a), b - gone(b + 1)]; }
+  }
+  // ref = 다른 탭의 수식이 이 탭을 가리키는 줄 범위 [첫 줄, 끝 줄]. 구글처럼 범위 안에 넣으면 늘고, 지우면 준다
+  insertRowsAfter(at, n) { if (this.ref) this.ref = this.ref.map(x => (x > at ? x + n : x)); for (const t of [this.values, this.formulas, this.notes]) t.splice(at, 0, ...Array.from({ length: n }, () => t[0].map(() => ''))); }
+  insertColumnsAfter(at, n) { for (const t of [this.values, this.formulas, this.notes]) t.forEach(row => row.splice(at, 0, ...Array(n).fill(''))); }
+  getRange(r, c, nr = 1, nc = 1) {
     const sh = this;
+    if (r < 1 || c < 1 || nr < 1 || nc < 1 || r - 1 + nr > sh.values.length || c - 1 + nc > sh.values[0].length) throw new Error(`범위 밖: ${sh.name} ${r},${c},${nr},${nc}`);
+    const each = (fn) => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) fn(r - 1 + i, c - 1 + j, i, j); };
     const cut = (t) => t.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc));
     return {
       getValues: () => { if (nr > 10) sh.fullReads = (sh.fullReads || 0) + 1; return cut(sh.values); },
@@ -59,7 +80,15 @@ class Sheet {
       getNotes: () => cut(sh.notes),
       getValue: () => sh.values[r - 1][c - 1],
       setValue: (v) => { sh.values[r - 1][c - 1] = v; },
-      clearContent: () => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) sh.values[r - 1 + i][c - 1 + j] = ''; },
+      clearContent: () => { if (sh.locked) throw new Error('보호된 시트'); each((R, C) => { sh.values[R][C] = ''; sh.formulas[R][C] = ''; }); },
+      clearNote: () => each((R, C) => { sh.notes[R][C] = ''; }),
+      at: { sh, r, c, nr, nc },
+      // 한 칸이면 받는 범위 전체에 채운다. 수식의 상대 참조는 옮긴 만큼 밀린다
+      copyTo: (to, type) => { const d = to.at; for (let i = 0; i < d.nr; i++) for (let j = 0; j < d.nc; j++) {
+        const R = r - 1 + (i % nr), C = c - 1 + (j % nc), R2 = d.r - 1 + i, C2 = d.c - 1 + j;
+        if (type === 'VALUES') { d.sh.values[R2][C2] = sh.values[R][C]; d.sh.formulas[R2][C2] = ''; continue; }
+        d.sh.formulas[R2][C2] = shiftRefs(sh.formulas[R][C], R2 - R, C2 - C); d.sh.values[R2][C2] = '수식값';
+      } },
       createFilter: () => { if (sh.filter) throw new Error('이미 필터가 있다'); return (sh.filter = makeFilter(sh, r)); },
       setValues: (block) => block.forEach((row, i) => row.forEach((v, j) => {
         const R = r - 1 + i, C = c - 1 + j;
@@ -92,18 +121,24 @@ class Book {
   getActiveSheet() { return this.active || this.sheets[0]; }
   setActiveSheet(s) { this.active = s; }
   toast(text) { toasts.push(text); }
+  getDeveloperMetadata() { return (this.meta || []).slice(); }
+  addDeveloperMetadata(key, value, visibility) {
+    if (visibility !== 'DOCUMENT') throw new Error('PROJECT 로 적으면 다른 프로젝트가 못 읽는다');
+    const m = { key, value, getKey: () => key, getValue: () => m.value, setValue: (v) => { m.value = v; } };
+    (this.meta ||= []).push(m);
+  }
   names() { return this.sheets.map(s => s.name); }
 }
 
 // ── 가짜 Apps Script 전역 ────────────────────────────────────────────
 const formatDate = (d, tz, f) => {
   if (f === 'Z') return '+0900';
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
-    .formatToParts(d).map(x => [x.type, x.value]));
-  return `${p.year}-${p.month}-${p.day}`;
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(d).map(x => [x.type, x.value]));
+  return f.replace('yyyy', p.year).replace('MM', p.month).replace('dd', p.day).replace('HH', p.hour).replace('mm', p.minute).replace('ss', p.second);
 };
 const props = {}, books = {}, alerts = [], menu = [], toasts = [], dialogs = [];
-let active, answer = 'NO', onAsk = null;
+let active, answer = 'NO', onAsk = null, typed = null, onSleep = null;
 const ui = {
   ButtonSet: { OK: 'OK', YES_NO: 'YES_NO', OK_CANCEL: 'OK_CANCEL' }, Button: { YES: 'YES', NO: 'NO', OK: 'OK' },
   alert: (title, text, buttons) => {
@@ -112,15 +147,28 @@ const ui = {
     onAsk?.();
     return answer;
   },
+  // typed 에 적어 둔 글자를 넣고 확인을 누른다. null 이면 취소
+  prompt: (title, text) => {
+    alerts.push({ title, text, buttons: 'PROMPT' });
+    onAsk?.();
+    return { getSelectedButton: () => (typed === null ? 'CANCEL' : 'OK'), getResponseText: () => typed };
+  },
   showModalDialog: (html, title) => { dialogs.push({ html: html.html, title }); },
   createMenu: () => { const m = { addItem: (t, fn) => { menu.push([t, fn]); return m; }, addSeparator: () => m, addToUi: () => {} }; return m; },
 };
+const Utilities = {
+  formatDate, sleep: (ms) => onSleep?.(ms),
+  DigestAlgorithm: { MD5: 'md5', SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+  computeDigest: (algo, text) => [...createHash(algo).update(String(text), 'utf8').digest()], base64Encode: (bytes) => Buffer.from(bytes).toString('base64'),
+};
+const SHEET_ENUMS = { CopyPasteType: { PASTE_FORMULA: 'FORMULA', PASTE_VALUES: 'VALUES' }, DeveloperMetadataVisibility: { DOCUMENT: 'DOCUMENT', PROJECT: 'PROJECT' } };
 const ctx = {
-  Utilities: { formatDate },
+  Utilities,
   HtmlService: { createHtmlOutput: (html) => { const o = { html, setWidth: () => o, setHeight: () => o }; return o; } },
-  SpreadsheetApp: { getActive: () => active, flush: () => {}, openById: (id) => books[id], getUi: () => ui,
+  SpreadsheetApp: { ...SHEET_ENUMS, getActive: () => active, flush: () => {}, getUi: () => ui,
+    openById: (id) => { if (!books[id]) throw new Error('권한 없음'); return books[id]; },
     newFilterCriteria: () => ({ whenFormulaSatisfied: (f) => ({ build: () => f }) }) },
-  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
   ScriptApp: { getProjectTriggers: () => [] }, Logger: { log: () => {} },
   Date, JSON, Math, String, Number, Error, RegExp, Object, Array,
 };
@@ -505,6 +553,290 @@ const why = (p, n) => p.keep.find(k => k.name === n)?.why || '';
   answer = 'YES';
   ctx.dgaDeleteMovedTabs();
   ok('보기용 시트를 안 정했으면 안내만 한다', b.work.sheets.length === 11 && /보기용 시트가 아직 없습니다/.test(alerts[0].text));
+}
+
+// ── 5. 새 기수 준비 — 백업(doGet.js) → 보관용 → 비우기 → 시작 ───────────────
+// 두 스크립트가 함께 지켜야 하는 것: 담는 탭 목록 · 지문 계산 · 표시 열쇠가 같다
+const web = readFileSync(join(ROOT, 'scripts', 'gas', 'doGet.js'), 'utf8');
+const body = (text, name) => text.slice(text.indexOf(`function ${name}(`)).split('\n}\n')[0].replace(name, '');
+const list = (text, name) => new RegExp(`var ${name}\\s*= ([^;]+);`).exec(text)?.[1];
+ok('두 스크립트의 지문 계산이 글자까지 같다', body(web, 'DG_typedDigest_').length > 300 && body(web, 'DG_typedDigest_') === body(src, 'dgaTypedDigest_'));
+ok('담는 탭 · 주차 탭 이름 · 표시 열쇠가 같다',
+  [['DG_ARCHIVE_TABS', 'DGA_KEEP_TABS'], ['DG_ARCHIVE_WEEK_TAB', 'DGA_WEEK_TAB'], ['DG_ARCHIVE_STAMP_KEY', 'DGA_STAMP_KEY']]
+    .every(([a, b]) => list(web, a) && list(web, a) === list(src, b)), list(src, 'DGA_WEEK_TAB'));
+
+// 가짜 Supabase — 표 두 개. JSON 으로 오가므로 Date 같은 것이 그대로 넘어가지 않는다. 한 번에 1000줄까지만 준다.
+let runs, rowsDb, harm;
+const rest = (url, o) => {
+  const send = (code, data) => ({ getResponseCode: () => code, getContentText: () => (data === undefined ? '' : JSON.stringify(data)) });
+  const u = new URL(url), q = u.searchParams, eq = (k) => q.get(k)?.replace(/^eq\./, ''), data = o.payload && JSON.parse(o.payload);
+  if (u.pathname === '/auth/v1/user') return send(200, { app_metadata: { dg_admin: o.headers.Authorization === 'Bearer admin-token' } });
+  if (harm?.sql) return send(404, { message: 'relation does not exist' });
+  if (u.pathname === '/rest/v1/dg_archive_runs') {
+    if (o.method === 'post') { const run = { id: randomUUID(), finished_at: null, tabs: {}, ...data }; runs.push(run); return send(201, [run]); }
+    const hit = runs.filter(r => r.id === eq('id'));
+    if (o.method === 'patch') { hit.forEach(r => Object.assign(r, data)); return send(204); }
+    return send(200, hit);
+  }
+  const mine = (r) => r.run_id === eq('run_id') && r.tab === eq('tab');
+  if (o.method === 'delete') { rowsDb = rowsDb.filter(r => !mine(r)); return send(204); }
+  if (o.method === 'post') {
+    if (data.length > 500 || data.some(d => rowsDb.some(r => r.run_id === d.run_id && r.tab === d.tab && r.row_no === d.row_no))) return send(409, {});
+    if (harm?.twist) data[1].cells[0] = '다른 값';
+    rowsDb.push(...(harm?.lose ? data.slice(0, -1) : data)); return send(201);
+  }
+  const all = rowsDb.filter(mine).sort((a, b) => a.row_no - b.row_no);
+  return send(200, all.slice(+q.get('offset'), +q.get('offset') + Math.min(1000, +q.get('limit'))));
+};
+const cache = {};
+const gas = { SpreadsheetApp: { ...SHEET_ENUMS, openById: () => active, flush: () => {} }, Utilities, UrlFetchApp: { fetch: rest },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ DG_SUPABASE_URL: 'https://db.test', DG_SUPABASE_SERVICE_KEY: 'k' })[k] ?? null }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; } }) },
+  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) }, Session: { getScriptTimeZone: () => 'America/New_York' },
+  ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) }, Logger: { log: () => {} }, ScriptApp: {},
+  Date, JSON, Math, String, Number, Error, RegExp, Object, Array, encodeURIComponent };
+vm.createContext(gas);
+vm.runInContext(web, gas);
+const call = (msg, token = 'admin-token') => JSON.parse(gas.doPost({ postData: { contents: JSON.stringify({ action: 'archive', token, ...msg }) } }).text);
+const backup = () => {
+  const s1 = call({ step: 'start' });
+  if (!s1.success) return s1;
+  for (const t of s1.tabs) { const r = call({ step: 'tab', run: s1.run, tab: t }); if (!r.success) return r; }
+  return { ...s1, ...call({ step: 'finish', run: s1.run }) };
+};
+
+// 지어낸 이번 기수. 실제 시트의 꼴을 따른다 — 김밥 앞쪽 열은 옛 수식, 폼 응답 탭은 아래까지 수식이 깔려 있다
+const GOOD = '=IF(RIGHT(항목, 1)="만", H$5, H$6)', OLDF = '=IF(현재_날짜=F$6, $E7, 0)';
+const D3 = ['2026-12-20', '2026-12-27', '2027-01-03'];
+const course = () => {
+  const book = new Book('출석부', 'R'); active = book;
+  const add = (name, values, fx = {}, notes = {}) => {
+    const w = Math.max(...values.map(r => r.length));
+    const v = values.map(r => [...r, ...Array(w - r.length).fill('')]), f = v.map(r => r.map(() => '')), n = v.map(r => r.map(() => ''));
+    for (const [k, t] of Object.entries(fx)) { const [r, c] = k.split(','); f[r][c] = t; if (v[r][c] === '') v[r][c] = '수식값'; }
+    for (const [k, t] of Object.entries(notes)) { const [r, c] = k.split(','); n[r][c] = t; }
+    const s = new Sheet(book, name, v, { formulas: f, notes: n }); s.getDataRange = () => s.getRange(1, 1, s.getMaxRows(), s.getMaxColumns());
+    book.sheets.push(s); return s;
+  };
+  const dates = D3.map(kst), who = ['가나1111', '다라2222', '마바3333'];
+  add('출석부(DB)', [['DG-2026'], ['', '', '', '', '', '', '', '35강', '36강', '37강'], ['.note', '담당교역자', 'Team', 'ID', 'Tel', 'role', 'Age', ...dates],
+    ['장기 결석', '', 'YF1', who[0], true, '조장', '', 'O', 'X', ''], ['', '', 'YF1', who[1], false, '', '', 'O', '과제', ''], ['', '', 'YM1', who[2], true, '조장', '', 'O', 'O', ''],
+    ['', '', '', '', false, '', '', '', '', '']],
+    Object.fromEntries([3, 4, 5].flatMap(r => [[`${r},1`, `=XLOOKUP(D${r + 1},x)`], [`${r},6`, `=AGE(D${r + 1})`]])), { '3,8': '독감', '6,9': '빈 칸의 노트' });
+  add('DG신청', [['타임스탬프', '이메일', 'Team', 'ID', '김밥', '수량', '시작주차', '담당교역자'], ...who.map((id, i) => [new Date(Date.UTC(2026, 2, 1, 3, i)), 'a@test', '', id, '신청', 1, '3월,4월', i ? '' : '옛 담당']),
+    ['', '', '', '', '신청', '', '', ''], ['', '', '', '', '', '', '', '']], Object.fromEntries([1, 2, 3, 4, 5].flatMap(r => [[`${r},2`, `=T(D${r + 1})`], ...(r > 1 ? [[`${r},7`, `=L${r + 1}`]] : [])])));
+  add('과제제출', [['타임스탬프', 'Team', '아이디', '연락처', '성별', '몇 강인가요?', '어떤 과제인가요?'], ['', '', who[1], '0102', '', '36강', '과제'], ['', '', '', '', '', '36강', '과제'], ['', '', '', '', '', '', '']], { '1,1': '=T(C2)', '2,1': '=T(C3)', '3,1': '=T(C4)' });
+  const people = who.map(id => ['', '', '', 'YF1', id, '', '', '']);
+  add('김밥', [['', '', '', '합계', '', '', '', ''], [], [], [], ['', '', '', '', '', '35강', '36강', '37강'], ['1차(시작일)', '2차(시작일)', '수량', 'Team', 'ID', ...dates], ...people],
+    Object.fromEntries([['0,5', '=SUM(F7:F9)'], ...[6, 7, 8].flatMap(r => [[`${r},5`, shiftRefs(OLDF, r - 6, 0)], [`${r},6`, shiftRefs(r === 6 ? OLDF : GOOD, r - 6, r === 6 ? 1 : -1)], [`${r},7`, GOOD]])]));
+  add('하차', [[], ['', '', '', '35강', '36강', '37강'], ['.note', 'ID', 'Age', ...dates], ['이사', '사아4444', '', 'O', '', ''], ['', '자차5555', 30, 'X', '', ''], ['', '타파6666', '', 'O', '', '']], { '3,2': '=AGE(B4)', '5,2': '=AGE(B6)' });   // 나이가 손 값 · 수식으로 섞여 있다
+  add('돌봄일정', [[], ['', '기수', '새가족 교육', '날짜', '창세기 DG', '비고', '돌봄'], ['', '53기', '1주', dates[0], '35강', '', ''], ['', '', '2주', dates[1], '36강', '장소 변경', who[2]]]);
+  add('일정', [[], ['', '기수', '새가족 교육', '날짜'], ['', '53기', '1주', dates[0]]]);
+  add('DG링크', [['Team', '링크'], ['YF1', 'https://t.me/+old']]);
+  add('출석부(36강)', [['DG-2026', ''], ['.note', 'ID'], ['독감', who[0]]]);
+  add('시트2', [['메모']]);
+  const keep = new Book('보관용', 'K'.repeat(25)), view = new Book('보기용', 'V'.repeat(25));
+  for (const b of [keep, view]) { b.sheets.push(new Sheet(b, '시트1', [['']])); books[b.id] = b; }
+  runs = []; rowsDb = []; harm = null; answer = 'YES'; typed = null; onAsk = null; onSleep = null; alerts.length = 0; today('2027-01-04');
+  for (const k of ['DG_CLEAR_STATE', 'DG_ARCHIVE_DATES']) delete props[k];
+  props.DG_ARCHIVE_TARGET = view.id; props.DG_KEEP_TARGET = keep.id;
+  return { book, keep, view, at: (n) => book.getSheetByName(n) };
+};
+const shot = (b) => JSON.stringify(b.sheets.map(s => [s.name, s.values, s.formulas, s.notes]));
+const last = () => alerts.at(-1)?.text || '';
+const clear = (word = 'DG-2026') => { typed = word; const r = ctx.dgaClearCourse(); typed = null; return r; };
+
+{
+  const c = course(), before = shot(c.book);
+  ok('백업: 관리자 토큰이 없으면 거절하고 아무것도 안 담는다', call({ step: 'start' }, 'guest').code === 'admin-required' && !runs.length);
+  const res = backup();
+  ok('백업: 여덟 탭과 주차 탭을 담고, 뺀 탭을 알린다', res.success && res.tabs === 9 && res.skipped.join() === '시트2' && !!runs[0].finished_at, JSON.stringify(res));
+  ok('백업: 시트의 칸은 하나도 안 바뀐다', shot(c.book) === before);
+  const line = (tab, n) => rowsDb.find(r => r.tab === tab && r.row_no === n);
+  ok('백업: 줄 그대로 · 노트 · 체크박스 · 시트 시간대의 날짜',
+    JSON.stringify(line('출석부(DB)', 4).cells.slice(2, 9)) === JSON.stringify(['YF1', '가나1111', true, '조장', '수식값', 'O', 'X']) && JSON.stringify(line('출석부(DB)', 4).notes) === '[[9,"독감"]]'
+    && line('출석부(DB)', 3).cells[7] === '2026-12-20' && line('DG신청', 2).cells[0] === '2026-03-01 12:00:00', JSON.stringify([line('출석부(DB)', 3).cells[7], line('DG신청', 2).cells[0]]));
+  ok('백업: 값이 없는 줄에 달린 노트도 담는다', JSON.stringify(line('출석부(DB)', 7)?.notes) === '[[10,"빈 칸의 노트"]]');
+  const again = backup();
+  ok('백업: 다시 하면 새 백업이 하나 더 생기고 표시는 하나다', again.success && runs.length === 2 && c.book.meta.length === 1 && JSON.parse(c.book.meta[0].value).run === runs[1].id);
+}
+{
+  const c = course(), s1 = call({ step: 'start' });
+  call({ step: 'tab', run: s1.run, tab: '김밥' });
+  ok('백업: 빠진 탭이 있으면 끝 표시를 안 한다', /아직 담지 않은 탭/.test(call({ step: 'finish', run: s1.run }).message) && !c.book.meta);
+  ok('백업: 같은 탭을 또 담아도 줄이 겹치지 않는다', call({ step: 'tab', run: s1.run, tab: '김밥' }).success && rowsDb.filter(r => r.tab === '김밥').length === 6, rowsDb.filter(r => r.tab === '김밥').length);
+  harm = { lose: true };
+  let r = backup();
+  ok('백업: DB 에 덜 들어가면 알아챈다', !r.success && /줄만 들어갔습니다/.test(r.message) && !c.book.meta, r.message);
+  harm = { twist: true }; r = backup();
+  ok('백업: 한 칸이라도 다르게 들어가면 몇 행인지 말하고 멈춘다', !r.success && /\d+행이 DB 에 다르게/.test(r.message) && !/다른 값/.test(r.message) && !c.book.meta, r.message);
+  harm = { sql: true };
+  ok('백업: 표가 없으면 무엇을 실행할지 알린다', /dg_archive\.sql/.test(backup().message));
+  harm = null; c.at('DG신청').name = 'DG신청2';
+  ok('백업: 있어야 할 탭이 없으면 멈춘다', /'DG신청' 탭이 없습니다/.test(backup().message));
+  c.at('DG신청2').name = 'DG신청'; c.at('출석부(DB)').values[0][0] = '';
+  ok('백업: 기수 표식이 없으면(이미 비운 시트) 안 한다', call({ step: 'start' }).code === 'no-cohort' && call({ step: 'tab', run: s1.run, tab: '김밥' }).code === 'no-cohort');
+}
+{
+  const c = course(), big = c.at('과제제출');
+  big.insertRowsAfter(4, 2300); for (let i = 4; i < 2304; i++) big.values[i][2] = '이름' + i;
+  const res = backup();
+  ok('백업: 1000줄이 넘는 탭도 다 담고 다 견준다', res.success && rowsDb.filter(r => r.tab === '과제제출').length === 2304, JSON.stringify(res));
+}
+{
+  const c = course(), set = (v) => { typed = v; alerts.length = 0; ctx.dgaSetKeep(); typed = null; return last(); };
+  delete props.DG_KEEP_TARGET;
+  const url = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit`;
+  c.book.id = 'R'.repeat(25); books[c.book.id] = c.book;
+  ok('보관용 지정: 이 시트 자신 · 보기용 · 못 여는 주소는 거절', /지금 이 출석부/.test(set(url(c.book.id))) && /보기용 시트의 주소/.test(set(url(c.view.id))) && /열 수 없습니다/.test(set(url('X'.repeat(25)))) && !props.DG_KEEP_TARGET);
+  ctx.dgaKeepAll();
+  ok('보관용 지정 전이면 먼저 하라고 한다', /'보관용 시트 지정' 을 먼저/.test(last()));
+  ok('보관용 지정: 다른 시트면 기억한다', /보관용 시트: 보관용/.test(set(url(c.keep.id))) && props.DG_KEEP_TARGET === c.keep.id);
+
+  const before = shot(c.book), first = ctx.dgaKeepAll_(c.book, c.keep, Date.now() - 600000);
+  ok('보관용: 시간이 다 되면 멈추고 한 번 더 누르라고 한다', first.made.length === 1 && first.rest === 8 && /한 번 더/.test(first.message));
+  ctx.dgaKeepAll();
+  const k = c.keep.getSheetByName('출석부(DB)');
+  ok('보관용: 나머지를 이어서 넣는다 — 값 · 노트 그대로, 수식 없음', c.keep.sheets.length === 10 && c.keep.sheets.every(s => s.formulas.flat().every(f => !f)) && k.notes[3][8] === '독감' && k.values[3][6] === '수식값' && /이미 똑같이 들어 있는 탭 1개/.test(last()), last());
+  ok('보관용: 이 시트는 그대로', shot(c.book) === before);
+  c.at('하차').values[3][0] = '유학';
+  ctx.dgaKeepAll();
+  ok('보관용: 다시 누르면 바뀐 탭만 새로 넣는다', c.keep.sheets.length === 10 && c.keep.getSheetByName('하차').values[3][0] === '유학' && /넣은 탭 1개: 하차/.test(last()), last());
+  k.values[0][0] = 'DG-2025';
+  ctx.dgaKeepAll();
+  ok('보관용: 다른 기수가 든 시트에는 섞지 않는다', /다른 기수\('DG-2025'\)/.test(last()));
+}
+
+// 비워도 되는 상태까지: 백업 → 보관
+const ready = () => { const c = course(); backup(); ctx.dgaKeepAll(); alerts.length = 0; return c; };
+{
+  const refuse = (what, change, want, prep = ready) => {
+    const c = prep(); change(c); const before = shot(c.book); clear();
+    ok('비우기 거절: ' + what, want.test(last()) && shot(c.book) === before && !props.DG_CLEAR_STATE, last());
+  };
+  refuse('DB 백업을 안 했다', () => {}, /DB 백업이 없습니다/, () => { const c = course(); ctx.dgaKeepAll(); return c; });
+  refuse('보관용에 안 넣었다', () => {}, /보관용에 없습니다/, () => { const c = course(); backup(); return c; });
+  refuse('백업한 뒤 출석 한 칸이 바뀌었다', c => { c.at('출석부(DB)').values[4][9] = 'O'; }, /'출석부\(DB\)' — DB 백업 뒤에 바뀌었습니다/);
+  refuse('백업한 뒤 셀 노트가 바뀌었다', c => { c.at('출석부(DB)').notes[4][8] = '출장'; }, /'출석부\(DB\)' — DB 백업 뒤에 바뀌었습니다/);
+  refuse('백업한 뒤 폼 응답이 들어왔다', c => { c.at('DG신청').values[5][3] = '자차5555'; }, /'DG신청' — DB 백업 뒤에 바뀌었습니다/);
+  refuse('보관용의 한 칸이 다르다 (주소만 알린다)', c => { c.keep.getSheetByName('과제제출').values[1][3] = '0999'; }, /'과제제출' — 보관용과 다릅니다: 값 1칸 \(D2\)/);
+  refuse('보관용에 수식이 남아 있다', c => { c.keep.getSheetByName('하차').formulas[3][2] = '=X'; }, /'하차' — 보관용과 다릅니다: 보관용 탭에 수식이/);
+  refuse('백업 뒤에 생긴 주차 탭이 있다', c => { const s = new Sheet(c.book, '출석부(37강)', [['ID']]); c.book.sheets.push(s); }, /'출석부\(37강\)' — DB 백업에 없습니다/);
+  refuse('다른 기수의 백업이다', c => { c.at('출석부(DB)').values[0][0] = 'DG-2028'; }, /DB 백업이 없습니다/);
+
+  const c = ready(), before = shot(c.book);
+  ok('비우기: 취소하면 그대로', /취소/.test(clear(null)) && shot(c.book) === before);
+  ok('비우기: 무엇을 몇 칸 비우는지 보여 준다', /DG-2026 를 비웁니다/.test(last()) && /· 출석부\(DB\) \d+칸/.test(last()) && /· 과제제출 \d+칸/.test(last()) && !/· 김밥|· DG링크/.test(last()), last());
+  clear('네');
+  ok('비우기: 표식을 그대로 안 적으면 안 비운다', /글자가 달라/.test(last()) && shot(c.book) === before);
+  onAsk = () => { c.at('하차').values[3][0] = '방금 고침'; onAsk = null; };
+  clear();
+  ok('비우기: 창이 떠 있는 동안 바뀌었으면 안 비운다', /'하차' 이 방금 바뀌었습니다/.test(last()) && c.at('출석부(DB)').values[0][0] === 'DG-2026' && c.at('출석부(DB)').values[3][3] === '가나1111');
+}
+const cleared = (c) => {
+  const v = (n) => c.at(n), db = v('출석부(DB)');
+  return {
+    roster: db.values.slice(3).every((r, i) => r.every((x, j) => db.formulas[i + 3][j] || x === '')) && db.formulas.flat().filter(Boolean).length === 6 && db.notes.flat().every(n => !n),
+    head: db.values[1][7] === '35강' && +db.values[2][7] === +kst(D3[0]) && db.values[2][3] === 'ID',
+    apply: JSON.stringify(v('DG신청').formulas.slice(1).map(r => [r[2], r[7]])) === JSON.stringify([2, 3, 4, 5, 6].map(n => [`=T(D${n})`, `=L${n}`])) && v('DG신청').values.slice(1).every(r => [0, 1, 3, 4, 5, 6].every(j => r[j] === '')) && v('DG신청').values[0][3] === 'ID',
+    hw: JSON.stringify(v('과제제출').formulas.slice(1).map(r => r[1])) === JSON.stringify(['=T(C2)', '=T(C3)', '=T(C4)']) && v('과제제출').values.slice(1).every(r => [0, 2, 3, 4, 5, 6].every(j => r[j] === '')),
+    out: v('하차').values.slice(3).map(r => r.join('')).join('|') === '수식값||수식값' && v('하차').formulas.map(r => r[2]).join('|') === '|||=AGE(B4)||=AGE(B6)' && v('하차').values[1][3] === '35강',
+    care: v('돌봄일정').values[3].slice(0, 5).join('|') === ['', '', '2주', kst(D3[1]), '36강'].join('|') && v('돌봄일정').values[3].slice(5).join('') === '',
+  };
+};
+const all = (o) => Object.values(o).every(Boolean);
+{
+  const c = ready(), others = () => JSON.stringify(['김밥', '일정', 'DG링크', '출석부(36강)', '시트2'].map(n => c.at(n)).map(s => [s.values, s.formulas, s.notes])), was = others();
+  let atWait = null;
+  onSleep = (ms) => { atWait = { ms, mark: c.at('출석부(DB)').values[0][0], id: c.at('출석부(DB)').values[3][3] }; };
+  const kept = shot(c.keep);
+  c.at('DG신청').ref = [2, 6]; c.at('과제제출').ref = [2, 4];
+  clear();
+  ok('비우기: 폼 응답 탭을 가리키던 범위가 줄어들지 않는다', [c.at('DG신청').ref, c.at('과제제출').ref].join(' ') === '2,6 2,4', [c.at('DG신청').ref, c.at('과제제출').ref].join(' '));
+  ok('비우기: 표식부터 지우고, 돌던 동기화가 끝나길 기다린 뒤에 비운다', atWait?.mark === '' && atWait.id === '가나1111' && atWait.ms >= 30000, JSON.stringify(atWait));
+  ok('비우기: 손으로 적은 칸과 노트만 비운다 — 머리글 · 날짜 · 수식 · 줄 수는 남는다', all(cleared(c)), JSON.stringify(cleared(c)));
+  ok('비우기: 김밥 · 일정 · DG링크 · 주차 탭은 안 건드린다', others() === was);
+  ok('비우기: 보관용은 그대로', shot(c.keep) === kept);
+  ok('비우기: 다음에 할 일을 알린다', /1\. 출석부\(DB\) 의 강의명 · 날짜/.test(last()) && /3\. DG링크/.test(last()), last());
+  ok('비운 뒤에는 백업이 거절된다 (빈 시트가 백업 표시를 덮지 않는다)', backup().code === 'no-cohort' && runs.length === 1);
+  clear();
+  ok('비우기: 다시 누르면 이미 비웠다고 한다', /이미 비웠습니다/.test(last()));
+
+  // 새 기수 시작
+  const db = c.at('출석부(DB)'), start = () => { alerts.length = 0; ctx.dgaStartCourse(); return alerts.map(a => a.text).join('\n'); };
+  let t = start();
+  ok('시작 거절: 날짜 · 명단 · 표식이 지난 기수 그대로 · 주차 탭이 남았다', /지난 기수 마지막 수업\(2027-01-03\)보다 뒤/.test(t) && /명단\(ID\)이 비어/.test(t) && /지난 기수와 같아집니다/.test(t) && /주차 탭이 남아 있습니다: 출석부\(36강\)/.test(t) && db.values[0][0] === '', t);
+  const NEW = ['2027-02-14', '2027-02-21', '2027-02-28', '2027-03-07'];
+  db.insertColumnsAfter(10, 1);
+  NEW.forEach((d, i) => { db.values[1][7 + i] = (i + 1) + '강'; db.values[2][7 + i] = kst(d); });
+  db.values[3][2] = 'YF1'; db.values[3][3] = '새별1234'; db.values[3][5] = '조장';
+  db.values[4][2] = 'YF2'; db.values[4][3] = '새별1234'; db.values[5][3] = '숫자없음'; db.values[5][8] = 'O';
+  c.book.deleteSheet(c.at('출석부(36강)'));
+  t = start();
+  ok('시작 거절: ID 중복 · ID 꼴 · 남은 출석 값 (줄 번호만 알린다)', /같은 ID 가 두 번 있습니다: 5행/.test(t) && /ID 가 '이름\+뒤 4자리' 가 아닙니다: 6행/.test(t) && /출석 값이 1칸/.test(t) && !/새별/.test(t) && db.values[0][0] === '', t);
+  db.values[4][3] = '한솔5678'; db.values[5][3] = '가람9012'; db.values[5][8] = '';
+  [db.values[2][8], db.values[2][9]] = [db.values[2][9], db.values[2][8]];
+  ok('시작 거절: 날짜가 차례대로가 아니다', /날짜가 차례대로가 아닙니다/.test(start()));
+  [db.values[2][8], db.values[2][9]] = [db.values[2][9], db.values[2][8]];
+  answer = 'NO'; t = start();
+  ok('시작: 아니요면 표식을 안 적는다', db.values[0][0] === '' && +c.at('김밥').values[5][5] === +kst(D3[0]));
+  ok('시작: 조장 없는 조 · 조가 빈 사람 · 지난 기수 안내방 링크 · 늘어난 수업을 알린다', /조장이 없는 조: YF2/.test(t) && /조\(Team\)가 빈 사람: 6행/.test(t) && /DG링크 가 지난 기수 그대로/.test(t) && /1번 많습니다/.test(t) && /수업 4번 \(2027-02-14 ~ 2027-03-07\) · 2조 3명/.test(t), t);
+  answer = 'YES'; c.at('DG링크').values[1][1] = 'https://t.me/+new'; t = start();
+  ok('시작: 링크를 바꿨으면 그 경고는 없다', !/DG링크 가/.test(t));
+  ok("시작: 'DG-2027' 표식을 적는다", db.values[0][0] === 'DG-2027' && !props.DG_CLEAR_STATE, t);
+  const lunch = c.at('김밥'), out = c.at('하차');
+  ok('시작: 김밥 · 하차 탭의 강의명 · 날짜가 출석부(DB) 와 같아진다 (늘어난 열까지)', [[lunch, 4, 5], [out, 1, 3]].every(([s, r, k]) => NEW.every((d, i) => s.values[r][k + i] === (i + 1) + '강' && +s.values[r + 1][k + i] === +kst(d))));
+  ok('시작: 김밥의 모든 날짜 열이 새 수식이고 자기 열을 본다', [5, 6, 7, 8].every(k => [6, 7, 8].every(r => lunch.formulas[r][k] === shiftRefs(GOOD, 0, k - 7))) && lunch.formulas[0][5] === '=SUM(F7:F9)', JSON.stringify(lunch.formulas.slice(6).map(r => r.slice(5))));
+  ok('시작: 새 기수로 다시 백업할 수 있다', backup().cohort === 'DG-2027');
+  start();
+  ok('시작: 두 번 누르면 막는다', /이미 표식이 있습니다/.test(last()));
+}
+{
+  // 수업이 줄어든 기수 — 옛 날짜가 남으면 김밥이 지난 날짜로 들어간다
+  const c = ready(); clear(); c.book.deleteSheet(c.at('출석부(36강)'));
+  const db = c.at('출석부(DB)');
+  ['2027-02-14', '2027-02-21'].forEach((d, i) => { db.values[1][7 + i] = (i + 1) + '강'; db.values[2][7 + i] = kst(d); }); db.values[1][9] = ''; db.values[2][9] = '';
+  Object.assign(db.values[3], { 2: 'YF1', 3: '새별1234', 5: '조장' });
+  ctx.dgaStartCourse();
+  const l = c.at('김밥');
+  ok('시작: 수업이 줄었으면 김밥 · 하차의 남는 옛 날짜를 지운다', db.values[0][0] === 'DG-2027' && l.values[5].slice(5).map(v => +v || '').join() === [+kst('2027-02-14'), +kst('2027-02-21'), ''].join() && c.at('하차').values[2][5] === '' && l.formulas[6][5] === shiftRefs(GOOD, 0, -2), last());
+}
+{
+  const c = ready();
+  c.at('과제제출').locked = true;
+  clear();
+  ok('비우기: 중간에 막히면 어디까지 했는지 남긴다', /보호된 시트/.test(last()) && JSON.parse(props.DG_CLEAR_STATE).left[0] === '과제제출' && c.at('출석부(DB)').values[0][0] === '');
+  ctx.dgaStartCourse();
+  ok('비우기가 덜 끝났으면 시작할 수 없다', /비우기가 아직 안 끝났습니다/.test(last()));
+  ctx.dgaCourseCheck();
+  ok('점검: 남은 탭을 알린다', /기수 표식: 없음/.test(last()) && /남은 탭 과제제출, 하차, 돌봄일정/.test(last()), last());
+  c.at('과제제출').locked = false;
+  ctx.dgaClearCourse();
+  ok('비우기: 다시 누르면 남은 탭부터 이어서 끝낸다', all(cleared(c)) && !JSON.parse(props.DG_CLEAR_STATE).left.length, JSON.stringify(cleared(c)));
+}
+{
+  // 폼 응답 탭을 지우다가 줄까지 지우고 멈췄다 — 이어서 돌리면 줄 수 · 수식이 돌아온다
+  const c = ready(), s = c.at('DG신청'), real = s.insertRowsAfter;
+  s.insertRowsAfter = () => { throw new Error('시간 초과'); };
+  clear();
+  s.insertRowsAfter = real;
+  ctx.dgaClearCourse();
+  ok('비우기: 줄을 지운 뒤 멈췄어도 이어서 하면 온전하다', all(cleared(c)), JSON.stringify(cleared(c)));
+}
+{
+  // 연습용 사본 — 파일 이름에 '연습'. DB 백업이 없어도 돌려 볼 수 있지만 보관용과는 같아야 한다
+  const c = course(); c.book.name = '출석부 연습';
+  clear();
+  ok('연습: 보관용에 안 넣었으면 사본에서도 안 비운다', /보관용에 없습니다/.test(last()) && c.at('출석부(DB)').values[0][0] === 'DG-2026');
+  ctx.dgaKeepAll(); clear();
+  ok('연습: DB 백업 없이 비워 볼 수 있고, 안 봤다고 알린다', all(cleared(c)) && !runs.length && alerts.some(a => /연습용 사본이라 DB 백업은 보지 않고/.test(a.text)), last());
+}
+{
+  const c = course(), before = shot(c.book);
+  ctx.dgaCourseCheck();
+  ok('점검: 처음엔 무엇이 빠졌는지', /기수 표식: DG-2026/.test(last()) && /DB 백업: 아직 없음/.test(last()));
+  backup(); ctx.dgaKeepAll(); ctx.dgaCourseCheck();
+  ok('점검: 비울 수 있으면 그렇다고 한다 · 아무것도 안 쓴다', /✅ 비울 수 있습니다/.test(last()) && shot(c.book) === before, last());
 }
 
 done();
