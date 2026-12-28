@@ -101,6 +101,7 @@ export async function sbSelect(path) {
  * `token` 을 주면 그 로그인으로, 안 주면 공개 키(anon)로 부른다.
  *   · dg_admin_member_extras — 관리자 토큰으로. 나이 · 담당교역자 (supabase/dg_admin.sql)
  *   · dg_lookup              — 토큰 없이. 이름+뒤 4자리를 함수가 확인한다 (supabase/dg_lookup.sql)
+ *   · dg_print_memo*         — 관리자 토큰으로. 출석부 메모 (supabase/dg_print_memo.sql)
  */
 export async function sbRpc(name, args, token) {
   const res = await fetch(`${REST}/rpc/${name}`, {
@@ -114,7 +115,10 @@ export async function sbRpc(name, args, token) {
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`Supabase 함수 실패 (${res.status}): ${body.slice(0, 200)}`);
+    const err = new Error(`Supabase 함수 실패 (${res.status}): ${body.slice(0, 200)}`);
+    // 함수가 일부러 거절한 까닭(raise exception)은 화면에 그대로 보여도 되는 글이다.
+    try { const j = JSON.parse(body); err.code = j.code || ''; err.reason = j.message || ''; } catch { /* 본문이 JSON 이 아니다 */ }
+    throw err;
   }
   return res.json();
 }

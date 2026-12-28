@@ -1,6 +1,6 @@
 // 조별 출석부 출력 검증 — 사양서 검증 1~8번.
 
-import { serveRepo, launch, makeReporter, SHOT, asAdmin } from './lib/harness.mjs';
+import { serveRepo, launch, makeReporter, SHOT, asAdmin, memoServer } from './lib/harness.mjs';
 
 const PORT = 8096;
 const server = await serveRepo(PORT);
@@ -1423,6 +1423,9 @@ await page.evaluate(() => {
   localStorage.removeItem('dg_admin_print_memo_v2');
   localStorage.removeItem('dg_admin_print_skip_v1');
 });
+// 메모는 DB 에 있다 (v148). 위에서 표 가짜를 다시 걸어서 함수 가짜도 다시 건다
+const memoDb = memoServer();
+await asAdmin(page, { members: MEMBERS, memos: memoDb });
 await page.reload({ waitUntil: 'load' });
 await prOpen();
 const memoWeek = await page.$eval('#prSessionPicker', el => el.value);
@@ -1485,7 +1488,7 @@ const addMemo = async (text, place, teams) => {
 };
 const itemBtn = (n, act) => page.click(`#prMemoList .pr-memo-item:nth-child(${n}) [data-memo-act="${act}"]`);
 
-// 1) v139 저장분(조마다 한 줄)을 목록으로 옮긴다 — 같은 글 · 같은 곳끼리 하나로
+// 1) 브라우저에 있던 v139 저장분(조마다 한 줄)을 DB 로 옮긴다 — 같은 글 · 같은 곳끼리 하나로
 await page.evaluate((w) => {
   localStorage.setItem('dg_admin_print_memo_v1', JSON.stringify({ [w]: {
     Y1: { text: '옛 메모', place: 'note' }, Y2: { text: '옛 메모', place: 'note' },
@@ -1493,28 +1496,27 @@ await page.evaluate((w) => {
 }, memoWeek);
 await page.reload({ waitUntil: 'load' });
 await prOpen();
-const mig = await page.evaluate(() => ({
-  v1: localStorage.getItem('dg_admin_print_memo_v1'),
-  v2: JSON.parse(localStorage.getItem('dg_admin_print_memo_v2') || '{}'),
-}));
-const migList = Object.values(mig.v2)[0] || [];
-ok('v139 저장분을 목록으로 옮긴다 (같은 글끼리 하나 · 2개)',
-   migList.length === 2 && migList.find(m => m.text === '옛 메모')?.teams.join(',') === 'Y1,Y2', JSON.stringify(migList));
-ok('옮긴 뒤 옛 저장분은 지운다', mig.v1 === null);
+const migList = memoDb.rows;
+ok('v139 저장분을 DB 로 옮긴다 (같은 글끼리 하나 · 2개)',
+   migList.length === 2 && migList.find(m => m.text === '옛 메모')?.teams.join(',') === 'Y1,Y2'
+   && migList.every(m => m.cohort === COHORT && m.date === memoWeek), JSON.stringify(migList));
+const kept = await page.evaluate(() => ({ v1: localStorage.getItem('dg_admin_print_memo_v1'), moved: localStorage.getItem('dg_admin_print_memo_moved') }));
+ok('옮긴 뒤 표시를 남기고 원본은 한동안 둔다', !!kept.v1 && !Number.isNaN(Date.parse(kept.moved)), JSON.stringify(kept.moved));
 ok('옮긴 메모가 장에 그대로 나온다',
    (await sheetMemo('Y2')).notes.join() === '옛 메모' && (await sheetMemo('C1')).leader.join() === '옛 조장 메모');
 
 // 2) 패널 · 목록
 const m0 = await memoState();
 ok('메모 패널은 접힌 채로 시작한다', !m0.open && /메모 넣기/.test(m0.btn), m0.btn);
-ok('조작부에 메모 수 · 조 수', m0.count === '메모 2개 · 3개 조', m0.count);
+ok('조작부에 메모 수 · 조 수 · 옮겼다는 말', m0.count === '메모 2개 · 3개 조이 브라우저에 있던 메모 2개를 옮겼습니다', m0.count);
 await page.click('#prMemoToggleBtn');
 await page.waitForTimeout(200);
 const m1 = await memoState();
 const teamSheets = await page.$$eval('.pr-sheet', els => els.map(e => e.dataset.team).filter(t => !t.startsWith('__')));
 ok('펼치면 이번 주차 메모 목록이 나온다', m1.items.length === 2 && m1.items[0].text === '옛 메모',
    JSON.stringify(m1.items));
-ok('이 브라우저에만 저장된다고 알린다', m1.status === '이 브라우저에만 저장됩니다', m1.status);
+ok('다른 관리자도 같은 메모를 본다고 알린다', m1.status === '관리자 화면 어디서나 같은 메모입니다', m1.status);
+ok('목록을 열면 옮겼다는 말은 사라진다', m1.count === '메모 2개 · 3개 조', m1.count);
 // 닫는 곳이 바로 보이게 색을 뒤집는다 — 바탕과 글자가 넣기 때와 서로 바뀌고, 인쇄 버튼과도 다른 색
 const tone = (sel) => page.$eval(sel, el => { const c = getComputedStyle(el); return { bg: c.backgroundColor, fg: c.color, img: c.backgroundImage }; });
 const lum = (rgb) => { const v = rgb.match(/[\d.]+/g).slice(0, 3).map(n => { n /= 255; return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
@@ -1764,7 +1766,7 @@ await leadCase(['조장', '조원', '조원', '조원']);
 // 11) 주차별 기억 · 새로고침 · 지난 주차에서 가져오기
 ok('새로고침해도 이 주차의 메모가 남는다', (await sheetMemo(tA)).leader.length === 1 && (await memoState()).count.startsWith('메모 '),
    (await memoState()).count);
-const memosHere = (await page.evaluate((w) => JSON.parse(localStorage.getItem('dg_admin_print_memo_v2'))[w].length, memoWeek));
+const memosHere = memoDb.rows.filter(r => r.date === memoWeek).length;
 const otherWeek = await page.$$eval('#prSessionPicker option', (els, cur) => els.map(e => e.value).find(v => v > cur) || els.map(e => e.value).find(v => v !== cur), memoWeek);
 await page.selectOption('#prSessionPicker', otherWeek);
 await page.waitForTimeout(700);
@@ -1830,6 +1832,238 @@ ok('메모가 있어도 종이 수 = 고른 장 수', await pdfPages() === await
 
 page.removeAllListeners('dialog');
 page.on('dialog', d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
+
+// 13) DB 의 메모 (v148) — 두 기기 · 저장 실패 · 못 불러옴 · 브라우저 메모 옮기기
+//
+// 기기 하나 = 브라우저 저장소가 따로인 화면. 같은 memos 를 주면 같은 서버를 쓰는 셈이다.
+const WEEK = '2026-08-09';
+const device = async (memos, { seed = {} } = {}) => {
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  const p = await ctx.newPage();
+  await p.clock.setFixedTime(new Date('2026-08-12T09:00:00Z'));
+  const asked = [];
+  let answer = false;
+  p.on('dialog', d => { asked.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
+  p.on('pageerror', e => ok('메모 DB: 화면 오류가 없다', false, e.message));
+  await p.addInitScript((kv) => {
+    if (!sessionStorage.getItem('__seeded')) {
+      for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+      sessionStorage.setItem('__seeded', '1');
+    }
+    window.__printed = 0;
+    window.print = () => { window.__printed++; };
+    // 답을 기다리는 10초를 짧게
+    const real = window.setTimeout;
+    window.setTimeout = (fn, ms, ...a) => real(fn, ms === 10000 ? 2000 : ms, ...a);
+  }, seed);
+  await p.route('**/rest/v1/**', route => {
+    const url = new URL(route.request().url());
+    const table = url.pathname.split('/').pop();
+    const body = table === 'dg_members' ? (url.searchParams.get('select') === 'cohort_id' ? [{ cohort_id: COHORT }] : MEMBERS)
+      : table === 'dg_sessions' ? SESSIONS : [];
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await p.route('**/script.google.com/**', route => route.fulfill({ status: 200, contentType: 'application/json', body: '{"success":true}' }));
+  await asAdmin(p, { members: MEMBERS, memos });
+  const open = async () => {
+    await p.waitForFunction(() => document.querySelectorAll('.team-card').length > 0, null, { timeout: 20000 });
+    await p.click('.tab-btn[data-tab="print"]');
+    await p.waitForSelector('.pr-sheet', { timeout: 15000 });
+    await p.waitForTimeout(150);
+  };
+  await p.goto(`http://localhost:${PORT}/admin.html`, { waitUntil: 'load' });
+  await open();
+  return {
+    p, asked, close: () => ctx.close(),
+    yes: (v) => { answer = v; },
+    reload: async () => { await p.reload({ waitUntil: 'load' }); await open(); },
+    toggle: async () => { await p.click('#prMemoToggleBtn'); await p.waitForTimeout(200); },
+    add: async (text) => { await p.fill('#prMemoText', text); await p.click('#prMemoApplyBtn'); await p.waitForTimeout(250); },
+    see: () => p.evaluate(() => ({
+      count: document.getElementById('prMemoCount').innerText.replace(/\s+/g, ' ').trim(),
+      fail: document.querySelector('.pr-memo-fail')?.innerText.replace(/\s+/g, ' ').trim() || '',
+      why: document.querySelector('.pr-memo-fail')?.title || '',
+      items: [...document.querySelectorAll('#prMemoList .pr-memo-item-text')].map(e => e.innerText.trim()),
+      paper: [...document.querySelectorAll('.pr-sheet[data-team="Y1"] .pr-note-text')].map(e => e.innerText.trim()),
+      sheets: document.querySelectorAll('.pr-sheet').length,
+      text: document.getElementById('prMemoText').value, locked: document.getElementById('prMemoText').readOnly,
+      btn: document.getElementById('prMemoApplyBtn').textContent.trim(), btnOff: document.getElementById('prMemoApplyBtn').disabled,
+      status: document.getElementById('prMemoStatus').textContent.trim(),
+      bad: document.getElementById('prMemoStatus').classList.contains('bad'),
+      printed: window.__printed,
+      store: { ...localStorage } })),
+  };
+};
+const back = (p) => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));   // 다른 창에 갔다 돌아온 것처럼
+const fits = (p) => p.evaluate(() => {
+  const box = document.querySelector('.pr-controls').getBoundingClientRect();
+  return document.documentElement.scrollWidth <= innerWidth && document.getElementById('prPrintBtn').getBoundingClientRect().height < 45
+    && ['#prMemoCount', '#prPrintBtn'].every(q => document.querySelector(q).getBoundingClientRect().right <= box.right)
+    && [...document.querySelectorAll('#prMemoCount b')].every(b => b.getBoundingClientRect().right <= box.right);
+});
+const oops = { status: 500, body: { message: 'boom' } };
+
+const twoDevices = async () => {
+  const memos = memoServer();
+  const [a, b] = await Promise.all([device(memos), device(memos)]);
+  await a.toggle();
+  await a.add('PC 에서 적음');
+  ok('메모 DB: 저장하면 서버에 들어가고 브라우저에는 안 남는다', memos.rows.length === 1 && memos.rows[0].date === WEEK
+     && !Object.keys((await a.see()).store).some(k => k.includes('memo')), JSON.stringify(memos.rows));
+  await b.toggle();
+  let s = await b.see();
+  ok('메모 DB: 다른 기기에서 메모 창을 열면 같은 메모가 목록과 종이에 있다', s.items.join() === 'PC 에서 적음' && s.paper.join() === 'PC 에서 적음', JSON.stringify(s));
+  await b.p.fill('#prMemoText', '태블릿에서 쓰던 글');
+  await a.add('하나 더');
+  await back(b.p); await b.p.waitForTimeout(300);
+  s = await b.see();
+  ok('메모 DB: 돌아오면 다른 기기에서 넣은 것이 보이고 쓰던 글은 그대로', s.items.length === 2 && s.paper.length === 2 && s.text === '태블릿에서 쓰던 글', JSON.stringify(s.items));
+
+  // b 가 고치는 동안 a 가 지운다
+  await b.p.fill('#prMemoText', '');
+  await b.p.click('#prMemoList .pr-memo-item:nth-child(1) [data-memo-act="edit"]');
+  await b.p.fill('#prMemoText', '고치던 글');
+  a.yes(true);
+  await a.p.click('#prMemoList .pr-memo-item:nth-child(1) [data-memo-act="delete"]');
+  await a.p.waitForTimeout(250);
+  ok('메모 DB: 지우면 서버에서도 빠진다', memos.rows.map(r => r.text).join() === '하나 더');
+  await b.p.click('#prMemoApplyBtn'); await b.p.waitForTimeout(400);
+  s = await b.see();
+  ok('메모 DB: 다른 기기에서 지운 메모를 저장하면 되살아나지 않고 쓰던 글은 새 메모로 남는다', memos.rows.length === 1
+     && s.text === '고치던 글' && s.btn === '메모 추가' && !s.btnOff && s.bad && /다른 기기에서 지웠습니다/.test(s.status), JSON.stringify(s));
+  await b.p.click('#prMemoApplyBtn'); await b.p.waitForTimeout(250);
+  ok('메모 DB: 그대로 추가하면 새 메모로 들어간다', memos.rows.map(r => r.text).join() === '하나 더,고치던 글' && (await b.see()).text === '');
+
+  // 저장보다 먼저 물은 답이 늦게 와도 옛 목록으로 되돌아가지 않는다
+  let free; const held = new Promise(r => { free = r; });
+  memos.fail = async (name) => { if (name === 'dg_print_memos') await held; return null; };
+  const stale = memos.rows.map(r => ({ ...r }));
+  await a.p.unroute('**/rest/v1/rpc/dg_print_memo*');
+  await a.p.route('**/rest/v1/rpc/dg_print_memo*', async (route) => {
+    if (route.request().url().endsWith('/dg_print_memos')) {
+      await held;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stale.map(({ id, date, text, place, teams }) => ({ id, date, text, place, teams }))) });
+    }
+    const it = JSON.parse(route.request().postData()).p_items[0];
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([...stale, it].map(({ id, date, text, place, teams }) => ({ id, date, text, place, teams }))) });
+  });
+  await back(a.p);                                  // 묻고 (답은 붙들어 둔다)
+  await a.add('방금 넣은 글');
+  free(); await a.p.waitForTimeout(250);
+  ok('메모 DB: 늦게 온 옛 목록이 방금 넣은 것을 지우지 않는다', (await a.see()).items.includes('방금 넣은 글'), JSON.stringify((await a.see()).items));
+  await Promise.all([a.close(), b.close()]);
+};
+
+const saveFails = async () => {
+  const memos = memoServer();
+  const d = await device(memos);
+  await d.toggle();
+  let go; const wait = new Promise(r => { go = r; });
+  memos.fail = async (name) => { if (name !== 'dg_print_memo_add') return null; await wait; return oops; };
+  await d.p.fill('#prMemoText', '꼭 남아야 하는 글');
+  await d.p.click('#prMemoApplyBtn'); await d.p.waitForTimeout(100);
+  let s = await d.see();
+  ok('메모 DB: 저장하는 동안 버튼과 글 칸이 잠긴다', s.btn === '저장 중…' && s.btnOff && s.locked && s.status === '저장 중…', JSON.stringify([s.btn, s.locked, s.status]));
+  go(); await d.p.waitForTimeout(300);
+  s = await d.see();
+  ok('메모 DB: 저장에 실패하면 쓴 글이 남고 까닭이 빨갛게 보인다', s.text === '꼭 남아야 하는 글' && !s.locked && !s.btnOff && s.bad
+     && /저장하지 못했습니다/.test(s.status) && !s.items.length && !s.paper.length, JSON.stringify(s.status));
+  memos.fail = (name) => name === 'dg_print_memo_add' ? { status: 401, body: { code: 'PGRST301', message: 'JWT expired' } } : null;
+  await d.p.click('#prMemoApplyBtn'); await d.p.waitForTimeout(250);
+  ok('메모 DB: 로그인이 끊겼으면 다시 로그인하라고 한다', /다시 로그인/.test((await d.see()).status), (await d.see()).status);
+  memos.fail = () => null;
+  await d.p.click('#prMemoApplyBtn'); await d.p.waitForTimeout(250);
+  s = await d.see();
+  ok('메모 DB: 다시 누르면 하나만 들어간다', memos.rows.length === 1 && s.items.length === 1 && s.text === '' && !s.bad, JSON.stringify(memos.rows));
+  memos.fail = () => oops;
+  d.yes(true);
+  await d.p.click('#prMemoList [data-memo-act="delete"]'); await d.p.waitForTimeout(250);
+  s = await d.see();
+  ok('메모 DB: 지우기에 실패하면 목록과 종이에 그대로 있다', s.items.length === 1 && s.paper.length === 1 && s.bad && /^지우지 못했습니다/.test(s.status), s.status);
+  await d.close();
+};
+
+const loadFails = async () => {
+  const memos = memoServer();
+  memos.rows.push({ cohort: COHORT, id: 'k1', seq: 1, date: WEEK, text: '서버에 있는 메모', place: 'note', teams: ['Y1'] });
+  memos.fail = () => oops;
+  const d = await device(memos);
+  let s = await d.see();
+  ok('메모 DB: 메모를 못 불러와도 출석부는 나오고, 못 불러왔다고 크게 알린다', s.sheets === 6 && s.fail === '메모를 못 불러왔습니다 다시', JSON.stringify(s.fail));
+  await d.p.click('#prPrintBtn'); await d.p.waitForTimeout(100);
+  s = await d.see();
+  ok('메모 DB: 그때 인쇄를 누르면 묻고, 아니라고 하면 안 나온다', s.printed === 0 && /메모 없이 인쇄할까요/.test(d.asked.at(-1) || ''), d.asked.at(-1));
+  await d.p.setViewportSize({ width: 390, height: 844 }); await d.p.waitForTimeout(100);
+  ok('메모 DB: 폰에서도 알림이 화면 밖으로 안 나가고 인쇄 버튼이 안 눌린다', await fits(d.p));
+  await d.p.setViewportSize({ width: 1100, height: 900 });
+  d.yes(true);
+  await d.p.click('#prPrintBtn'); await d.p.waitForTimeout(100);
+  ok('메모 DB: 그래도 인쇄하겠다면 나온다', (await d.see()).printed === 1);
+  memos.fail = () => null;
+  await d.p.click('[data-memo-retry]'); await d.p.waitForTimeout(300);
+  s = await d.see();
+  ok("메모 DB: '다시' 를 누르면 받아 와서 종이에 들어간다", !s.fail && s.paper.join() === '서버에 있는 메모', JSON.stringify(s));
+  const n = d.asked.length;
+  await d.p.click('#prPrintBtn'); await d.p.waitForTimeout(100);
+  ok('메모 DB: 받아 왔으면 묻지 않고 인쇄한다', d.asked.length === n && (await d.see()).printed === 2);
+  memos.fail = () => 'abort';
+  await back(d.p); await d.p.waitForTimeout(300);
+  s = await d.see();
+  ok('메모 DB: 나중에 끊기면 있던 메모는 두고 알린다', /새로 확인하지 못했습니다/.test(s.fail) && s.paper.length === 1, s.fail);
+  await d.p.click('#prPrintBtn'); await d.p.waitForTimeout(100);
+  ok('메모 DB: 그때는 보이는 메모로 인쇄할지 묻는다', /지금 화면에 보이는 메모로/.test(d.asked.at(-1)), d.asked.at(-1));
+  await d.close();
+};
+
+const noAnswer = async () => {
+  const memos = memoServer();
+  memos.fail = () => new Promise(() => {});          // 답이 영영 안 온다
+  const d = await device(memos);
+  const s = await d.see();
+  ok('메모 DB: 답이 안 와도 기다리다 말고 출석부를 보인다', s.sheets === 6 && /답하지 않습니다/.test(s.why), s.why);
+  await d.close();
+  const m2 = memoServer();
+  m2.fail = () => ({ status: 404, body: { code: 'PGRST202', message: 'Could not find the function' } });
+  const e = await device(m2);
+  ok('메모 DB: SQL 을 안 넣었으면 어느 파일인지 알린다', /dg_print_memo\.sql/.test((await e.see()).why), (await e.see()).why);
+  await e.close();
+};
+
+const moving = async () => {
+  const memos = memoServer();
+  const item = (id, text, teams, place = 'note') => ({ id, text, place, teams });
+  const V2 = 'dg_admin_print_memo_v2', MOVED = 'dg_admin_print_memo_moved';
+  const pc = { [V2]: { [WEEK]: [item('a1', '같은 글', ['Y1']), item('a2', 'PC 만의 글', ['Y1', 'Y2'], 'leader')], '2026-08-16': [item('a3', '다음 주 글', ['C1'])], 이상한열쇠: [item('a4', '버릴 것', ['Y1'])] } };
+  // 처음에는 못 옮긴다 — 브라우저에 그대로 두고 알린다
+  memos.fail = (name) => name === 'dg_print_memo_add' ? oops : null;
+  const a = await device(memos, { seed: pc });
+  let s = await a.see();
+  ok('메모 옮기기: 못 옮겼으면 알리고 표시를 안 한다', s.count === '이 브라우저에 있던 메모 3개를 아직 못 옮겼습니다' && !s.store[MOVED] && !!s.store[V2], s.count);
+  memos.fail = () => null;
+  await a.reload();
+  s = await a.see();
+  ok('메모 옮기기: 다음에 열 때 다시 해서 모든 주차를 옮긴다', memos.rows.length === 3 && /메모 3개를 옮겼습니다/.test(s.count) && !!s.store[MOVED] && !!s.store[V2]
+     && memos.rows.find(r => r.text === '다음 주 글').date === '2026-08-16' && s.paper.join() === '같은 글', JSON.stringify([s.count, memos.rows]));
+  await a.p.setViewportSize({ width: 390, height: 844 }); await a.p.waitForTimeout(100);
+  ok('메모 옮기기: 폰에서 알림이 화면 밖으로 안 나간다', await fits(a.p));
+  await a.p.setViewportSize({ width: 1100, height: 900 });
+  const adds = () => memos.calls.filter(c => c.name === 'dg_print_memo_add').length;
+  const n = adds();
+  // 지운 뒤 다시 열어도 원본에서 되살아나지 않는다
+  await a.toggle(); a.yes(true);
+  await a.p.click('#prMemoList .pr-memo-item:nth-child(2) [data-memo-act="delete"]'); await a.p.waitForTimeout(250);
+  await a.reload();
+  ok('메모 옮기기: 한 번만 한다 — 옮긴 뒤 지운 메모가 되살아나지 않는다', adds() === n && memos.rows.length === 2 && !/옮겼/.test((await a.see()).count), JSON.stringify(memos.rows.map(r => r.text)));
+  // 다른 브라우저의 같은 글은 겹치지 않고 조만 더해진다
+  const b = await device(memos, { seed: { [V2]: { [WEEK]: [item('b1', '같은 글', ['Y2'])] } } });
+  ok('메모 옮기기: 다른 브라우저에 있던 같은 글은 조만 합쳐진다', memos.rows.length === 2 && memos.rows.find(r => r.text === '같은 글').teams.join() === 'Y1,Y2', JSON.stringify(memos.rows));
+  // 한 달이 지나면 원본을 치운다
+  const c = await device(memos, { seed: { ...pc, [MOVED]: '2026-07-01T00:00:00.000Z' } });
+  s = await c.see();
+  ok('메모 옮기기: 한 달이 지나면 브라우저의 원본을 지운다 (다시 옮기지 않는다)', !s.store[V2] && !s.store[MOVED] && memos.rows.length === 2);
+  await Promise.all([a.close(), b.close(), c.close()]);
+};
+await Promise.all([twoDevices(), saveFails(), loadFails(), noAnswer(), moving()]);
 
 await browser.close();
 server.close();

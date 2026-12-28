@@ -13,7 +13,7 @@
 // Postgres 가 없는 곳에서는 건너뛴다 — 그때는 **건너뛰었다고 크게 말한다.**
 
 import { join } from 'node:path';
-import { ROOT, makeReporter } from './lib/harness.mjs';
+import { ROOT, makeReporter, printMemoRpc } from './lib/harness.mjs';
 import { startTempPostgres } from './lib/pg.mjs';
 
 const { ok, done } = makeReporter('DB (실제 Postgres)');
@@ -334,6 +334,75 @@ try {
   ok('다시 실행한 뒤에도 anon 은 못 읽는다 (잠금이 풀리지 않는다)',
      LOCKED.every(t => !read(t, ANON).ok));
   ok('다시 실행한 뒤에도 조회는 된다', lookup('이조원', '2222').found === true);
+
+  // ==========================================================================
+  // 출석부 메모 (dg_print_memo.sql) — 관리자만, 함수로만
+  // ==========================================================================
+  const memoSql = db.sqlFile(S('dg_print_memo.sql'));
+  ok('메모: SQL 이 돌고 확인 줄에 anon · 관리자 모두 false', /dg_print_memos\|f\|f\|0/.test(memoSql.out), memoSql.out.trim().split('\n').pop());
+
+  // 화면이 부르는 것과 같은 모양(JSON 인자)으로 부른다. 가짜 서버에도 똑같이 보내 답을 견준다.
+  const fakeRows = [], memoDiffs = [];
+  const J = (v) => `${lit(JSON.stringify(v))}::jsonb`;
+  const memo = (name, a, as = ADMIN) => {
+    const sql = name === 'dg_print_memos' ? `select public.dg_print_memos(${lit(a.p_cohort)})`
+      : name === 'dg_print_memo_add' ? `select public.dg_print_memo_add(${lit(a.p_cohort)}, ${J(a.p_items)})`
+      : `select public.dg_print_memo_edit(p_cohort => ${lit(a.p_cohort)}, p_id => ${lit(a.p_id)}`
+        + (a.p_text == null ? '' : `, p_text => ${lit(a.p_text)}, p_place => ${lit(a.p_place)}, p_teams => array[${a.p_teams.map(lit).join(',')}]::text[]`) + ')';
+    const r = db.sql(sql, { ...as, allowError: true });
+    if (as !== ADMIN) return r;
+    let fake, real = r.ok ? json(r) : (r.err.match(/ERROR:\s*(.*)/) || [])[1];
+    try { fake = printMemoRpc(fakeRows, name, a); } catch (err) { fake = err.message; }
+    // jsonb 는 열쇠 차례를 바꾼다 — 차례를 맞춰 견준다
+    const norm = (v) => typeof v === 'string' ? v : JSON.stringify(v.map(m => [m.id, m.date, m.text, m.place, m.teams]));
+    if (norm(real) !== norm(fake)) memoDiffs.push(`${name} ${JSON.stringify(a)}\n  진짜 ${norm(real)}\n  가짜 ${norm(fake)}`);
+    return r.ok ? real : { error: real };
+  };
+  const C = { p_cohort: 'DG-2026' };
+  const W1 = '2026-12-27', W2 = '2027-01-03';
+  const item = (id, date, text, teams, place = 'note') => ({ id, date, text, place, teams });
+  const addMemos = (...items) => memo('dg_print_memo_add', { ...C, p_items: items });
+  const editMemo = (id, text, place, teams) => memo('dg_print_memo_edit', { ...C, p_id: id, p_text: text, p_place: place, p_teams: teams });
+
+  ok('메모: 처음에는 빈 목록', JSON.stringify(memo('dg_print_memos', C)) === '[]');
+  const a1 = addMemos(item('m1', W1, '김밥 신청 받아 주세요\n- 다음 주까지', ['Y1', 'Y2']), item('m2', W1, "조장님 '전달' 사항", ['Y2'], 'leader'));
+  ok('메모: 여러 개를 한 번에 · 줄바꿈과 따옴표 그대로 · 넣은 차례', a1.length === 2 && a1[0].text === '김밥 신청 받아 주세요\n- 다음 주까지'
+     && a1[1].text === "조장님 '전달' 사항" && a1[1].place === 'leader' && a1[0].date === W1, JSON.stringify(a1));
+  const a2 = addMemos(item('m3', W1, '  김밥 신청 받아 주세요\n- 다음 주까지\n', ['Y2', 'T3']));
+  ok('메모: 같은 주차 · 같은 글 · 같은 곳이면 조만 더한다', a2.length === 2 && a2[0].teams.join() === 'Y1,Y2,T3', JSON.stringify(a2[0]));
+  ok('메모: 같은 글이라도 넣을 곳이나 주차가 다르면 따로', addMemos(item('m4', W1, "조장님 '전달' 사항", ['Y2']), item('m5', W2, "조장님 '전달' 사항", ['Y2'], 'leader')).length === 4);
+  ok('메모: 답을 못 받아 다시 보내도 두 개가 되지 않는다 (id 가 같다)',
+     addMemos(item('m5', W2, '그사이 고친 글', ['Y9'])).find(m => m.id === 'm5').text === "조장님 '전달' 사항");
+  const e1 = editMemo('m1', '고친 글', 'leader', ['T3', 'Y1', 'Y1', ' ']);
+  ok('메모: 고치면 글 · 곳 · 조가 바뀌고 차례는 그대로', e1[0].id === 'm1' && e1[0].text === '고친 글' && e1[0].place === 'leader' && e1[0].teams.join() === 'T3,Y1', JSON.stringify(e1[0]));
+  const gone = memo('dg_print_memo_edit', { ...C, p_id: 'm2', p_text: null });
+  ok('메모: 지우기 · 이미 지운 것을 또 지워도 괜찮다', !gone.some(m => m.id === 'm2') && gone.length === 3 && memo('dg_print_memo_edit', { ...C, p_id: 'm2', p_text: null }).length === 3);
+  ok('메모: 다른 기기에서 지운 메모는 고쳐도 되살아나지 않고 까닭을 알린다',
+     /이미 지운 메모/.test(editMemo('m2', '되살리기', 'note', ['Y1']).error) && !memo('dg_print_memos', C).some(m => m.id === 'm2'));
+  ok('메모: 빈 글 · 조 없음 · 300자 넘음 · 주차 없음은 거절', /빈 메모/.test(addMemos(item('x', W1, ' \n ', ['Y1'])).error)
+     && /조가 없습니다/.test(addMemos(item('x', W1, '글', [' '])).error) && /300자/.test(addMemos(item('x', W1, '가'.repeat(301), ['Y1'])).error)
+     && /주차가 없는/.test(addMemos(item('x', null, '글', ['Y1'])).error) && /300자/.test(editMemo('m1', '가'.repeat(301), 'note', ['Y1']).error)
+     && /조가 없습니다/.test(editMemo('m1', '글', 'note', []).error) && Array.isArray(addMemos(item('full', W2, '가'.repeat(300), ['Y1']))));
+  ok('메모: 여럿 가운데 하나가 틀리면 아무것도 안 들어간다',
+     !!addMemos(item('ok1', W2, '맞는 글', ['Y1']), item('bad', W2, '', ['Y1'])).error && !memo('dg_print_memos', C).some(m => m.id === 'ok1'));
+
+  const before = JSON.stringify(memo('dg_print_memos', C));
+  const other27 = memo('dg_print_memo_add', { p_cohort: 'DG-2027', p_items: [item('m1', '2027-02-07', '새 기수 글', ['Y1'])] });
+  ok('메모: 기수끼리 섞이지 않는다 (같은 id 라도)', other27.length === 1 && other27[0].text === '새 기수 글' && JSON.stringify(memo('dg_print_memos', C)) === before
+     && memo('dg_print_memo_edit', { p_cohort: 'DG-2027', p_id: 'm5', p_text: null }).length === 1 && JSON.stringify(memo('dg_print_memos', C)) === before);
+
+  ok('메모: 표는 anon 도 로그인한 사람도 관리자도 직접 못 읽고 못 쓴다', [ANON, GUEST, ADMIN].every(as =>
+     /permission denied/.test(db.sql('select count(*) from dg_print_memos', { ...as, allowError: true }).err)
+     && /permission denied/.test(db.sql(`delete from dg_print_memos`, { ...as, allowError: true }).err)));
+  ok('메모: 함수 셋은 anon · 표시 없는 로그인 · 스스로 적은 표시로는 안 된다', [ANON, GUEST, SELF_MADE].every(as =>
+     !memo('dg_print_memos', C, as).ok && !memo('dg_print_memo_add', { ...C, p_items: [item('h', W1, '몰래', ['Y1'])] }, as).ok
+     && !memo('dg_print_memo_edit', { ...C, p_id: 'm1', p_text: null }, as).ok) && JSON.stringify(memo('dg_print_memos', C)) === before);
+  ok('메모: 안에서만 쓰는 함수는 관리자도 바로 못 부른다', [ANON, GUEST, ADMIN].every(as =>
+     /permission denied/.test(db.sql(`select public.dg_print_memo_list('DG-2026')`, { ...as, allowError: true }).err)));
+  ok('메모: SQL 을 다시 실행해도 적어 둔 메모와 잠금이 남는다', db.sqlFile(S('dg_print_memo.sql'), { allowError: true }).ok
+     && JSON.stringify(memo('dg_print_memos', C)) === before && !memo('dg_print_memos', C, ANON).ok
+     && /permission denied/.test(db.sql('select count(*) from dg_print_memos', { ...ANON, allowError: true }).err));
+  ok('메모: 가짜 서버와 진짜 SQL 의 답이 요청마다 같다', memoDiffs.length === 0, memoDiffs.slice(0, 3).join('\n'));
 } finally {
   db.stop();
 }

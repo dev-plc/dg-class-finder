@@ -19,8 +19,8 @@
 // 고친 칸은 저장할 때 GAS 가 '본 값(seen)' 과 견주어 지킨다 (saveAttendance).
 
 // import 에 붙은 ?v= 는 캐시 무효화용이다. 이 파일들을 고치면 번호를 함께 올린다.
-import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=146';
-import { getAdminToken } from './admin-auth.js?v=146';
+import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=148';
+import { getAdminToken } from './admin-auth.js?v=148';
 
 export const MODULE_VERSION = 'dg members-data v2 (Supabase 조회·출석 읽기 + GAS 출석 쓰기)';
 
@@ -1473,6 +1473,52 @@ export async function requestSheetSync() {
 async function adminTokenOrNull() {
   try { return await getAdminToken(); } catch { return null; }
 }
+
+/**
+ * 관리자 함수 하나를 부른다. 거절한 까닭을 화면에 보일 글로 바꾼다.
+ * @param {string} missing  함수가 아직 없을 때(SQL 을 안 넣었을 때) 보일 글
+ */
+async function adminRpc(name, args, missing) {
+  const token = await adminTokenOrNull();
+  try {
+    return await sbRpc(name, { p_cohort: state.cohortId, ...args }, token);
+  } catch (err) {
+    console.log(`${name} 실패:`, err);
+    const say = (text) => Object.assign(new Error(text), { code: err.code });
+    if (err.code === 'PGRST202') throw say(missing);
+    if (!token || err.code === '42501' || err.code === 'PGRST301') {
+      throw say('관리자 로그인이 만료됐습니다. 다시 로그인해 주세요.');
+    }
+    // P0001 = 함수가 일부러 거절한 것(raise exception). 그 글을 그대로 보인다.
+    throw say(err.code === 'P0001' ? err.reason : '서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+  }
+}
+
+// ============================================================================
+// 출석부 메모 (관리자 화면 '출석부 출력') — 원본은 DB 다 (supabase/dg_print_memo.sql)
+//
+// 셋 다 **이 기수의 메모 전부**를 돌려준다: [{ id, date, text, place, teams }] (넣은 차례).
+// 답이 안 오면 끝없이 기다리지 않는다 — 출석부가 메모 때문에 안 나오면 안 된다. 넣기 · 고치기 ·
+// 지우기는 다시 해도 결과가 같아서, 답을 못 받았으면 그냥 한 번 더 누르면 된다.
+// ============================================================================
+const PRINT_MEMO_WAIT_MS = 10000;
+
+function memoRpc(name, args) {
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => no(new Error('서버가 답하지 않습니다. 잠시 후 다시 시도해 주세요.')), PRINT_MEMO_WAIT_MS);
+  });
+  const work = adminRpc(name, args, '메모 표가 아직 없습니다 — supabase/dg_print_memo.sql 을 실행했는지 확인하세요.');
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+export const getPrintMemos = () => memoRpc('dg_print_memos', {});
+/** items: [{ id, date, text, place, teams }]. 같은 주차 · 글 · 곳이 있으면 그 메모에 조만 더해진다. */
+export const addPrintMemos = (items) => memoRpc('dg_print_memo_add', { p_items: items });
+/** 고치기. memo 가 null 이면 지운다. */
+export const editPrintMemo = (id, memo) => memoRpc('dg_print_memo_edit', memo
+  ? { p_id: id, p_text: memo.text, p_place: memo.place, p_teams: memo.teams }
+  : { p_id: id, p_text: null });
 
 /**
  * GAS 가 거절한 까닭을 화면에 보일 문구로.

@@ -151,6 +151,7 @@ export function attendanceRowsFrom(members, byKey) {
  *   · /auth/v1/user   이 토큰이 관리자의 것인가 — `admin: false` 면 표시 없는 계정
  *   · /auth/v1/token  토큰 새로 받기
  *   · rpc/dg_admin_member_extras  나이 · 담당교역자 (관리자 토큰일 때만)
+ *   · rpc/dg_print_memo*          출석부 메모 (관리자 토큰일 때만)
  *
  * ⚠️ **`**​/rest/v1/**` 가짜를 건 뒤에, 같은 page 에** 부른다. Playwright 는 나중에 건 길을
  *    먼저 보고, page 의 길을 context 의 길보다 먼저 본다. 순서가 바뀌면 함수 요청이
@@ -160,11 +161,12 @@ export function attendanceRowsFrom(members, byKey) {
  * @param {{ members?: Array, admin?: boolean, calls?: Array }} [opts]
  *   members  dg_members 가짜 행 (id · age · pastor 를 읽는다)
  *   calls    주면 여기에 받은 요청을 적는다 ({ kind, auth })
+ *   memos    출석부 메모를 두는 곳 (memoServer()). 안 주면 이 화면만의 빈 것
  */
 export const ADMIN_TOKEN = 'test-admin-token';
 export const ADMIN_SESSION_KEY = 'dg_admin_session_v1';
 
-export async function asAdmin(page, { members = [], admin = true, calls = null } = {}) {
+export async function asAdmin(page, { members = [], admin = true, calls = null, memos = memoServer() } = {}) {
   const session = JSON.stringify({
     access_token: ADMIN_TOKEN,
     refresh_token: 'test-refresh-token',
@@ -206,6 +208,70 @@ export async function asAdmin(page, { members = [], admin = true, calls = null }
       ? members.map(m => ({ member_id: m.id, age: m.age ?? null, pastor: m.pastor ?? null }))
       : []);
   });
+
+  // 출석부 메모 (v148~). 출력 탭을 여는 검증은 모두 이 길을 지난다.
+  await page.route('**/rest/v1/rpc/dg_print_memo*', async (route) => {
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    const args = JSON.parse(route.request().postData() || '{}');
+    memos.calls.push({ name, args });
+    if (!admin || authOf(route) !== `Bearer ${ADMIN_TOKEN}`) return json(route, 401, { code: '42501', message: 'permission denied' });
+    const broken = await memos.fail(name, args);      // { status, body } · 'abort' · null
+    if (broken === 'abort') return route.abort();
+    if (broken) return json(route, broken.status, broken.body);
+    try { return json(route, 200, printMemoRpc(memos.rows, name, args)); } catch (err) {
+      if (err instanceof PrintMemoError) return json(route, 400, { code: 'P0001', message: err.message });
+      throw err;
+    }
+  });
+}
+
+// ============================================================================
+// 가짜 dg_print_memo* — 출석부 메모 (supabase/dg_print_memo.sql 과 같은 규칙)
+//
+// verify-db 가 같은 요청을 진짜 Postgres 와 여기에 함께 보내 답을 견준다.
+// ============================================================================
+
+export class PrintMemoError extends Error {}
+
+/** 메모를 두는 곳. 두 화면(기기)에 같은 것을 주면 한 서버를 같이 쓰는 셈이다. */
+export const memoServer = () => ({ rows: [], calls: [], fail: () => null });
+
+export function printMemoRpc(rows, name, args) {
+  const cohort = args.p_cohort;
+  const clean = (v) => String(v ?? '').replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  const teamsOf = (v) => [...new Set((Array.isArray(v) ? v : []).map(t => String(t ?? '').trim()).filter(Boolean))];
+  const placeOf = (v) => v === 'leader' ? 'leader' : 'note';
+  const list = () => rows.filter(r => r.cohort === cohort).sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq)
+    .map(({ id, date, text, place, teams }) => ({ id, date, text, place, teams: [...teams] }));
+  const check = (text, teams) => {
+    if (text.length > 300) throw new PrintMemoError('메모가 너무 깁니다. 300자까지 적을 수 있습니다.');
+    if (!teams.length) throw new PrintMemoError('메모를 넣을 조가 없습니다.');
+  };
+  if (!cohort) throw new PrintMemoError('기수를 알 수 없습니다.');
+
+  if (name === 'dg_print_memo_add') {
+    const next = rows.map(r => ({ ...r }));            // 하나라도 틀리면 아무것도 안 들어간다
+    for (const it of args.p_items) {
+      const text = clean(it.text), place = placeOf(it.place), teams = teamsOf(it.teams);
+      if (!it.date) throw new PrintMemoError('주차가 없는 메모입니다.');
+      if (!text) throw new PrintMemoError('빈 메모는 저장할 수 없습니다.');
+      check(text, teams);
+      const mine = next.filter(r => r.cohort === cohort);
+      if (mine.some(r => r.id === it.id)) continue;
+      const same = mine.filter(r => r.date === it.date && r.place === place && r.text === text).sort((a, b) => a.seq - b.seq)[0];
+      if (same) same.teams = [...new Set([...same.teams, ...teams])];
+      else next.push({ cohort, id: it.id, seq: Math.max(0, ...next.map(r => r.seq)) + 1, date: it.date, text, place, teams });
+    }
+    rows.splice(0, rows.length, ...next);
+  } else if (name === 'dg_print_memo_edit') {
+    const text = clean(args.p_text), teams = teamsOf(args.p_teams);
+    const i = rows.findIndex(r => r.cohort === cohort && r.id === args.p_id);
+    if (!text) { if (i >= 0) rows.splice(i, 1); return list(); }
+    check(text, teams);
+    if (i < 0) throw new PrintMemoError('다른 기기에서 이미 지운 메모입니다.');
+    Object.assign(rows[i], { text, place: placeOf(args.p_place), teams });
+  } else if (name !== 'dg_print_memos') throw new Error('모르는 함수 ' + name);
+  return list();
 }
 
 /**
