@@ -50,13 +50,13 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=148';
+} from './scripts/members-data.js?v=150';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=148';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=150';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=148';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=148';
+import { matches as hangulMatches } from './scripts/hangul.js?v=150';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=150';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -245,10 +245,82 @@ function syncIdleMessage(now = new Date()) {
     // '무렵' 인 이유: GitHub 의 예약 실행은 30~45분씩 밀린다. 정확한 시각을
     // 적어 두면 그 시각에 안 돌았을 때 고장으로 읽힌다.
     return `두세 시간마다 저절로 가져옵니다 (다음 ${hhmm} 무렵). ` +
-           `급하면 여기서 바로. 보통 1~2분 걸립니다.`;
+           `급하면 여기서 바로. 보통 1~4분 걸립니다.`;
 }
 
 setSyncInfo(syncIdleMessage());
+
+// ---- 가져오는 동안 ----
+//
+// 버튼은 GitHub 에 실행을 '요청' 만 하고 바로 돌아온다. 끝날 때까지 화면에 움직이는 것이
+// 없으면 눌린 줄 몰라 또 누른다. 5초마다 지난 시간을 고쳐 적고, 끝나면 걸린 시간을 적는다.
+//
+// 끝난 것은 여기서 따로 묻지 않는다. 자동 새로고침(startAutoRefresh)이 dg_sync_log 의 끝 표시를
+// 보고 자료를 다시 읽으면, 그 뒤에 불리는 renderLastSync 가 알아챈다.
+const SYNC_TICK_MS = 5000;
+// 워크플로가 10분에서 잘린다 (sync-db.yml timeout-minutes). 1분은 시작을 기다리는 몫이다.
+const SYNC_WAIT_MS = 11 * 60 * 1000;
+
+/** 진행 중인 가져오기. { started: 누른 때, before: 누르기 전의 끝 표시, timer } */
+let syncWatch = null;
+
+const secondsText = (sec) => sec < 60 ? `${sec}초`
+    : `${Math.floor(sec / 60)}분${sec % 60 ? ` ${sec % 60}초` : ''}`;
+
+/** '방금' · '3분 전' · '2시간 전' · '4일 전' */
+function agoText(iso, now = Date.now()) {
+    const min = Math.floor((now - Date.parse(iso)) / 60000);
+    if (min < 1) return '방금';
+    if (min < 60) return `${min}분 전`;
+    const hr = Math.floor(min / 60);
+    return hr < 24 ? `${hr}시간 전` : `${Math.floor(hr / 24)}일 전`;
+}
+
+function watchSync(started, before) {
+    stopSyncWatch();
+    const watch = syncWatch = { started, before, timer: null };
+    startAutoRefresh({ intervalMs: SYNC_TICK_MS, burstMs: SYNC_WAIT_MS, since: before });
+
+    const tick = () => {
+        const passed = Date.now() - started;
+        // 다른 창을 보고 있으면 자동 새로고침도 쉰다. 그동안 끝났을 수 있으니 여기서 포기하지 않는다.
+        if (passed > SYNC_WAIT_MS && !document.hidden) { giveUpSync(watch); return; }
+        const sec = Math.floor(passed / SYNC_TICK_MS) * SYNC_TICK_MS / 1000;
+        setSyncInfo(`가져오는 중입니다 · ${secondsText(sec)} 지남. ` +
+                    '보통 1~4분 걸립니다. 끝나면 저절로 새로 읽습니다.', 'ok');
+        // 누른 때부터 5 · 10 · 15초에 맞춘다
+        watch.timer = setTimeout(tick, SYNC_TICK_MS - passed % SYNC_TICK_MS);
+    };
+    tick();
+}
+
+function stopSyncWatch() {
+    if (!syncWatch) return;
+    clearTimeout(syncWatch.timer);
+    syncWatch = null;
+    startAutoRefresh();                 // 촘촘히 보던 것을 평상시(2분)로
+}
+
+/** 끝 표시가 안 온다. 한 번 더 읽어 보고, 그래도 아니면 사실대로 말한다. */
+async function giveUpSync(watch) {
+    try { await refresh(); await renderLastSync(); } catch { /* 아래에서 말한다 */ }
+    if (syncWatch !== watch) return;    // 방금 읽은 것에 끝 표시가 있었다
+    stopSyncWatch();
+    unlockSyncBtn();
+    setSyncInfo(`${secondsText(SYNC_WAIT_MS / 1000)}이 지나도 끝나지 않았습니다. ` +
+                '이번 동기화는 실패한 것 같습니다. 다시 눌러 주세요.', 'fail');
+}
+
+// 연타 방지. GAS 쪽에서도 1분을 막지만, 주소를 직접 부르는 경우가 남으므로 양쪽에서 막는다.
+// 가져오는 중이면 1분이 지나도 잠가 둔다. 또 누르면 같은 일을 한 번 더 줄 세울 뿐이다.
+const SYNC_LOCK_MS = 60000;
+let syncLockUntil = 0;
+function unlockSyncBtn() {
+    if (!syncBtn || syncWatch) return;
+    const left = syncLockUntil - Date.now();
+    if (left > 0) setTimeout(unlockSyncBtn, left);
+    else syncBtn.disabled = false;
+}
 
 /**
  * **마지막 동기화를 화면에 적는다.**
@@ -257,6 +329,8 @@ setSyncInfo(syncIdleMessage());
  * 아무도 몰랐다 — 시퀀스 권한이 빠져 insert 가 막혔는데 Actions 로그에만
  * 218번 찍혔다. 사람이 보는 자리에 있어야 다음엔 바로 드러난다.
  */
+let lastSync = null;
+
 async function renderLastSync() {
     const el = document.getElementById('syncLast');
     if (!el) return;
@@ -266,6 +340,22 @@ async function renderLastSync() {
     let last = null;
     try { last = await getLastSync(); } catch { /* 아래에서 '기록 없음' 으로 */ }
 
+    lastSync = last;
+    paintLastSync();
+
+    // 누르기 전과 다른 끝 표시다 = 방금 가져온 것이 끝났고, 자료도 이미 다시 읽었다.
+    if (syncWatch && last?.finishedAt && last.finishedAt !== syncWatch.before) {
+        stopSyncWatch();
+        unlockSyncBtn();
+        setSyncInfo('✅ 동기화가 끝나 화면을 새로 읽었습니다' +
+                    (last.seconds > 0 ? ` · ${secondsText(last.seconds)} 걸림` : ''), 'ok');
+        warnAdminExtras();              // 다시 읽다 나이 · 교역자를 놓쳤으면 그 말이 먼저다
+    }
+}
+
+function paintLastSync() {
+    const el = document.getElementById('syncLast');
+    const last = lastSync;
     if (!last || !last.finishedAt) {
         el.className = 'sync-last warn';
         el.textContent = '⚠️ 동기화 기록이 없습니다 — supabase/dg_sync_log.sql 을 다시 실행하세요.';
@@ -293,31 +383,37 @@ async function renderLastSync() {
         last.lunch != null ? `김밥 ${last.lunch}` : '',
     ].filter(Boolean).join(' · ');
     el.className = 'sync-last';
-    el.textContent = `마지막 동기화 ${when}${counts ? ' · ' + counts : ''}`;
+    el.replaceChildren('마지막 동기화 ', Object.assign(document.createElement('b'), { textContent: when }),
+        ` (${agoText(last.finishedAt)})`,
+        ...(last.seconds > 0
+            ? [' · ', Object.assign(document.createElement('b'), { textContent: `${secondsText(last.seconds)} 걸림` })]
+            : []),
+        counts ? ' · ' + counts : '');
 }
+
+// 'N분 전' 은 가만히 두면 거짓말이 된다. 다시 묻지는 않고 글자만 고친다.
+setInterval(() => { if (lastSync) paintLastSync(); }, 60000);
 
 // 화면을 열면 바로 한 번. 명단이 아직 안 왔어도 이 줄은 따로 읽는다.
 renderLastSync();
 
 syncBtn?.addEventListener('click', async () => {
     syncBtn.disabled = true;
+    const started = Date.now();
+    syncLockUntil = started + SYNC_LOCK_MS;
+    stopSyncWatch();
     setSyncInfo('요청하는 중...');
     try {
-        const res = await requestSheetSync();
-        setSyncInfo(res.success
-            ? res.message + ' 끝나면 저절로 새로 읽습니다.'
-            : res.message, res.success ? 'ok' : 'fail');
-        // 요청이 들어갔으면 잠깐 촘촘하게 본다. 동기화가 dg_sync_log 에 끝 표시를
-        // 남기는 순간 화면이 저절로 다시 읽는다 — 사람이 버튼을 또 누를 일이 없다.
-        // (버튼은 그대로 둔다. 워크플로가 실패하면 끝 표시가 영영 안 온다.)
-        if (res.success) startAutoRefresh({ intervalMs: 10000, burstMs: 4 * 60 * 1000 });
+        // 누르기 전의 끝 표시를 새로 읽어 둔다. 화면이 들고 있는 것은 옛것일 수 있고, 그러면
+        // 조금 전에 끝난 다른 동기화를 방금 누른 것으로 안다.
+        const [before, res] = await Promise.all([getLastSync().catch(() => null), requestSheetSync()]);
+        if (res.success) watchSync(started, (before || lastSync)?.finishedAt ?? null);
+        else setSyncInfo(res.message, 'fail');
     } catch (err) {
         console.log('동기화 요청 실패:', err);
         setSyncInfo('요청 실패: ' + err.message, 'fail');
     } finally {
-        // 연타 방지. GAS 쪽에서도 1분을 막지만, 주소를 직접 부르는 경우가 남으므로
-        // 양쪽에서 막는다.
-        setTimeout(() => { syncBtn.disabled = false; }, 60000);
+        unlockSyncBtn();
     }
 });
 

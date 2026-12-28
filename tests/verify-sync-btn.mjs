@@ -24,7 +24,7 @@ let memberFetches = 0;
 // 마지막 동기화 줄이 무엇을 보여주는지 갈아 끼우며 본다.
 let syncLogRows = [{
   finished_at: '2026-08-22T04:20:00Z',
-  members: 242, attendance: 4884, lunch: 1738, homework: 3800,
+  members: 242, attendance: 4884, lunch: 1738, homework: 3800, seconds: 153,
 }];
 await page.route('**/rest/v1/**', route => {
   const url = new URL(route.request().url());
@@ -87,7 +87,7 @@ ok('관리자 로그인 토큰을 함께 보낸다', posts[0]?.body?.token === A
 
 const info1 = await page.$eval('#syncInfo', el => el.textContent.trim());
 // '눌러 주세요' 가 아니라 '저절로' 다 — 끝 표시(dg_sync_log)를 보고 화면이 스스로 읽는다.
-ok('결과 메시지를 보여준다', /1~2분/.test(info1) && /저절로 새로 읽습니다/.test(info1), info1);
+ok('가져오는 중이라고 말한다', /가져오는 중입니다 · 0초 지남/.test(info1) && /저절로 새로 읽습니다/.test(info1), info1);
 
 ok('연타 방지 — 버튼이 잠긴다', await page.$eval('#syncBtn', el => el.disabled));
 
@@ -102,6 +102,8 @@ const last1 = await page.$eval('#syncLast', el => el.textContent.trim());
 // ko-KR 로 찍으므로 '8. 22. 오후 1:20' 꼴이다. 04:20 UTC = 13:20 KST.
 ok('마지막 동기화 시각을 보여준다',
    /마지막 동기화/.test(last1) && /8\.\s*22\./.test(last1) && /1:20/.test(last1), last1);
+ok('걸린 시간을 적는다', /2분 33초 걸림/.test(last1), last1);
+ok('얼마나 지났는지 적는다', /\(\d+일 전\)/.test(last1), last1);
 ok('건수까지 적는다', /출석 4884/.test(last1) && /과제 3800/.test(last1), last1);
 ok('평소에는 경고가 아니다',
    !(await page.$eval('#syncLast', el => el.className)).includes('warn'),
@@ -180,6 +182,8 @@ const zero = await lastLineWith({
 });
 ok("'김밥 0' 은 경고가 아니다 (못 읽음과 다르다)",
    !zero.cls.includes('warn') && /김밥 0/.test(zero.text), JSON.stringify(zero));
+// 예전 줄에는 걸린 시간이 없다. 0초라고 지어내지 않는다.
+ok('걸린 시간을 모르면 적지 않는다', !/걸림|null|undefined/.test(zero.text), zero.text);
 
 // --- 실패 응답 -------------------------------------------------------------
 gasReply = { success: false, version: 24, message: '워크플로를 찾지 못했습니다 (a/b · x.yml).' };
@@ -288,7 +292,7 @@ await page.screenshot({ path: 'tests/.shots/dg-sync-btn.png' });
  * 폴링만 보는 창을 따로 연다. 시계를 가짜로 세워 두고 앞으로 감는다 —
  * 진짜로 2분을 기다리면 검증이 못 쓸 만큼 느려진다.
  */
-async function pollCase({ syncLogStatus = 200, hidden = false } = {}) {
+async function pollCase({ syncLogStatus = 200, hidden = false, noSecondsColumn = false, beforeClick = null } = {}) {
   const ctx = await browser.newContext();
   if (hidden) {
     await ctx.addInitScript(() =>
@@ -301,6 +305,7 @@ async function pollCase({ syncLogStatus = 200, hidden = false } = {}) {
     members: [...MEMBERS],
     syncMark: '2026-08-22T04:20:00Z',
     attMark: '2026-08-22T04:20:00Z',
+    seconds: 77,
     memberFetches: 0,
     syncLogHits: 0,
     attHits: 0,
@@ -315,8 +320,14 @@ async function pollCase({ syncLogStatus = 200, hidden = false } = {}) {
         return route.fulfill({ status: syncLogStatus, contentType: 'application/json',
                                body: JSON.stringify({ message: 'relation does not exist' }) });
       }
+      // supabase/dg_sync_seconds.sql 을 아직 안 돌린 DB — 실제 PostgREST 의 답 그대로
+      if (noSecondsColumn && /seconds/.test(url.searchParams.get('select'))) {
+        return route.fulfill({ status: 400, contentType: 'application/json',
+          body: JSON.stringify({ code: '42703', message: 'column dg_sync_log.seconds does not exist' }) });
+      }
       return route.fulfill({ status: 200, contentType: 'application/json',
-                             body: JSON.stringify([{ finished_at: state.syncMark }]) });
+        body: JSON.stringify([{ finished_at: state.syncMark, members: 1, attendance: 1, lunch: 1, homework: 1,
+                                ...(noSecondsColumn ? {} : { seconds: state.seconds }) }]) });
     }
     if (table === 'dg_attendance') {
       state.attHits++;
@@ -338,13 +349,26 @@ async function pollCase({ syncLogStatus = 200, hidden = false } = {}) {
   await p2.goto(`http://localhost:${PORT}/admin.html`, { waitUntil: 'load' });
   await p2.waitForFunction(() => document.querySelectorAll('.team-card').length > 0,
                            null, { timeout: 20000 });
-  // 가져오기를 눌러 촘촘한 폴링(10초)을 켠다.
+  // 가져오기를 눌러 촘촘한 폴링(5초)을 켠다.
+  // 화면이 마지막 동기화를 다 읽은 뒤에 누른다. 안 기다리면 '들고 있던 옛 기록' 이 없는 채로 눌린다.
+  await p2.waitForFunction(() => document.getElementById('syncLast').textContent.trim(), null, { timeout: 10000 });
+  beforeClick?.(state);
   await p2.click('#syncBtn');
   await p2.waitForTimeout(300);
 
   state.tick = async (ms = 11000) => { await p2.clock.runFor(ms); await p2.waitForTimeout(400); };
   state.close = () => ctx.close();
   state.page = p2;
+  state.info = () => p2.$eval('#syncInfo', el => el.textContent.trim());
+  state.infoClass = () => p2.$eval('#syncInfo', el => el.className);
+  state.last = () => p2.$eval('#syncLast', el => el.textContent.trim());
+  // 가짜 시계는 가만두면 실제 시간만큼도 흐른다. 초를 하나씩 세는 검증은 세워 두고 감는다.
+  state.freeze = async () => p2.clock.pauseAt(await p2.evaluate(() => Date.now()) + 50);
+  state.setHidden = (v) => p2.evaluate(h => {
+    Object.defineProperty(document, 'hidden', { get: () => h, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, v);
+  state.locked = () => p2.$eval('#syncBtn', el => el.disabled);
   return state;
 }
 
@@ -402,6 +426,103 @@ async function pollCase({ syncLogStatus = 200, hidden = false } = {}) {
   ok('배경 탭이면 요청이 안 나간다', c.syncLogHits === before,
      `${c.syncLogHits - before}회 더 조회`);
   await c.close();
+}
+
+// --- 가져오는 동안의 표시 ------------------------------------------------------
+//
+// 버튼을 누르고 끝날 때까지 화면에 움직이는 것이 없었다. 돌고 있는지 멈췄는지 알 수 없어
+// 또 누르게 된다. 5초마다 지난 시간을 고쳐 적고, 끝나면 시각과 걸린 시간을 적는다.
+// 서로 상관없는 경우들이라 한꺼번에 돌린다 (창이 저마다 따로다).
+await Promise.all([
+async () => {
+  const c = await pollCase();
+  await c.freeze();
+  const seen = [await c.info()];
+  // 눌러서 답이 온 때부터 5초씩. 시계를 5초 감을 때마다 글이 한 번씩 바뀌어야 한다.
+  for (let i = 0; i < 13; i++) { await c.tick(5000); seen.push(await c.info()); }
+  const shown = seen.map(t => (t.match(/중입니다 · (.+?) 지남/) || [])[1]);
+  const want = ['0초', '5초', '10초', '15초', '20초', '25초', '30초', '35초', '40초', '45초', '50초', '55초', '1분', '1분 5초'];
+  ok('5초마다 지난 시간을 고쳐 적는다', JSON.stringify(shown) === JSON.stringify(want), shown.join(' · '));
+  ok('1분이 지나도 끝나지 않았으면 버튼은 잠겨 있다', await c.locked());
+
+  // 도는 동안 [화면 새로 고침] 을 눌러도 끝난 것으로 읽지 않는다.
+  await c.page.click('#syncReloadBtn');
+  await c.page.waitForTimeout(400);
+  await c.tick(5000);
+  ok('도는 중에 화면을 새로 고쳐도 계속 센다', /가져오는 중입니다 · 1분 10초/.test(await c.info()), await c.info());
+
+  c.syncMark = '2026-08-22T04:01:17Z';
+  await c.tick(5000);
+  await c.page.waitForTimeout(300);
+  const doneText = await c.info();
+  ok('끝나면 걸린 시간을 적는다', /동기화가 끝나/.test(doneText) && /1분 17초 걸림/.test(doneText), doneText);
+  const lastText = await c.last();
+  ok('마지막 동기화 줄도 새 시각 · 걸린 시간으로 바뀐다',
+     /오후 1:01/.test(lastText) && /방금/.test(lastText) && /1분 17초 걸림/.test(lastText), lastText);
+  ok('끝나면 버튼이 풀린다', !(await c.locked()));
+
+  // 끝난 뒤에는 다시 쉰다. 5초마다 묻기를 계속하면 켜 둔 화면마다 헛 요청이 나간다.
+  const hits = c.syncLogHits;
+  await c.tick(60000);
+  ok('끝난 뒤에는 5초마다 묻지 않는다', c.syncLogHits - hits <= 1, `1분에 ${c.syncLogHits - hits}회`);
+  ok('끝난 뒤에는 글도 그대로다', (await c.info()) === doneText, await c.info());
+  await c.tick(120000);
+  ok("'N분 전' 은 저절로 고쳐진다", /\([23]분 전\)/.test(await c.last()), await c.last());
+  await c.close();
+},
+async () => {
+  // 화면을 열자마자 누르고 시트 창에 갔다가, 다 끝난 뒤에 돌아온다. 그동안 화면은 쉬고 있었다.
+  const c = await pollCase();
+  await c.freeze();
+  await c.setHidden(true);
+  await c.tick(12 * 60000);
+  ok('다른 창을 보는 동안에는 실패라고 단정하지 않는다', !/끝나지 않았습니다/.test(await c.info()), await c.info());
+  c.syncMark = '2026-08-22T04:01:17Z';
+  await c.setHidden(false);
+  await c.tick(5000);
+  await c.page.waitForTimeout(400);
+  ok('돌아오면 끝난 것을 알아챈다', /동기화가 끝나/.test(await c.info()), await c.info());
+  await c.close();
+},
+async () => {
+  // 누르기 조금 전에 끝난 다른 동기화를 방금 누른 것으로 읽지 않는다.
+  const c = await pollCase({ beforeClick: (s) => { s.syncMark = '2026-08-22T03:59:58Z'; } });
+  await c.tick(10000);
+  ok('누르기 전에 끝난 것을 이번 것으로 치지 않는다', /가져오는 중입니다 · 10초/.test(await c.info()), await c.info());
+  await c.close();
+},
+async () => {
+  // 워크플로가 실패하면 끝 표시가 영영 안 온다. 끝없이 세지 말고 사실대로 말한다.
+  const c = await pollCase();
+  await c.tick(10.9 * 60000);
+  ok('10분 넘게는 기다려 준다 (워크플로가 10분까지 돈다)', /가져오는 중입니다 · 10분/.test(await c.info()), await c.info());
+  await c.tick(10000);
+  await c.page.waitForTimeout(400);
+  const text = await c.info();
+  ok('끝내 안 끝나면 실패한 것 같다고 말한다',
+     /11분이 지나도 끝나지 않았습니다/.test(text) && (await c.infoClass()).includes('fail'), text);
+  ok('그때는 다시 누를 수 있다', !(await c.locked()));
+  await c.close();
+},
+async () => {
+  // SQL 을 아직 안 돌린 DB. 앱이 먼저 나가도 멀쩡한 기록을 '없다' 고 하면 안 된다.
+  const c = await pollCase({ noSecondsColumn: true });
+  const text = await c.last();
+  ok('걸린 시간 열이 없어도 마지막 시각은 나온다', /마지막 동기화/.test(text) && !/걸림|기록이 없습니다/.test(text), text);
+  c.syncMark = '2026-08-22T04:00:40Z';
+  await c.tick(11000);
+  await c.page.waitForTimeout(300);
+  ok('그때도 끝난 것은 알아챈다', /동기화가 끝나/.test(await c.info()), await c.info());
+  await c.close();
+},
+].map(run => run()));
+
+// 화면이 기다리는 시간은 워크플로의 한도보다 길어야 한다. 짧으면 아직 도는 것을 실패라 한다.
+{
+  const limit = Number((yml.match(/timeout-minutes:\s*(\d+)/) || [])[1]);
+  const wait = Number((readFileSync(`${ROOT}/admin.js`, 'utf8').match(/SYNC_WAIT_MS = (\d+) \* 60 \* 1000/) || [])[1]);
+  ok('화면이 워크플로 한도보다 오래 기다린다', limit > 0 && wait > limit, `화면 ${wait}분 · 워크플로 ${limit}분`);
+  ok('워크플로가 실행을 요청한 때를 읽을 수 있다', /actions: read/.test(yml) && /contents: read/.test(yml) && /run_started_at/.test(yml));
 }
 
 await browser.close();

@@ -765,14 +765,25 @@ if (sheetDates.length) {
 //
 // 표가 아직 없으면(마이그레이션 전) 조용히 넘어간다 — 동기화가 이것 때문에
 // 죽으면 안 된다. 화면은 dg_attendance.updated_at 으로 물러난다.
+//
+// 걸린 시간은 버튼을 누른 때(워크플로 실행 요청)부터다. 이 스크립트가 돈 시간만 재면 사람이
+// 기다린 시간보다 훨씬 짧다. 워크플로 밖에서 돌리면 스크립트가 시작한 때부터 잰다.
+const askedAt = Date.parse(process.env.SYNC_REQUESTED_AT || '');
+const tookSec = Math.max(1, Math.round((Date.now() - (askedAt || performance.timeOrigin)) / 1000));
 {
-  const { error } = await sb.from('dg_sync_log').insert({
+  const row = {
     cohort_id: COHORT_ID,
     members: saved.length,
     attendance: counted.attendance,
     lunch: counted.lunch,
     homework: counted.homework,
-  });
+  };
+  let { error } = await sb.from('dg_sync_log').insert({ ...row, seconds: tookSec });
+  // seconds 열이 아직 없으면 그것만 빼고 남긴다. 끝 표시가 없으면 화면이 끝난 줄을 모른다.
+  if (error && /seconds/.test(error.message || '')) {
+    console.log('ℹ️ 걸린 시간을 남기지 못했습니다 — supabase/dg_sync_seconds.sql 을 한 번 실행하세요.');
+    ({ error } = await sb.from('dg_sync_log').insert(row));
+  }
   if (error) {
     console.log(`⚠️ dg_sync_log 를 남기지 못했습니다 — ${error.message}`);
     console.log('   supabase/dg_sync_log.sql 을 Supabase SQL Editor 에서 한 번 실행하세요.');
@@ -784,4 +795,4 @@ if (lateWarnings.length) {
   console.log('');
   for (const line of lateWarnings) console.log(line);
 }
-console.log('\n✅ 동기화 완료');
+console.log(`\n✅ 동기화 완료 — ${tookSec}초 걸림`);

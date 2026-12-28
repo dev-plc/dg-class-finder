@@ -19,8 +19,8 @@
 // 고친 칸은 저장할 때 GAS 가 '본 값(seen)' 과 견주어 지킨다 (saveAttendance).
 
 // import 에 붙은 ?v= 는 캐시 무효화용이다. 이 파일들을 고치면 번호를 함께 올린다.
-import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=148';
-import { getAdminToken } from './admin-auth.js?v=148';
+import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=150';
+import { getAdminToken } from './admin-auth.js?v=150';
 
 export const MODULE_VERSION = 'dg members-data v2 (Supabase 조회·출석 읽기 + GAS 출석 쓰기)';
 
@@ -1582,7 +1582,8 @@ let pollUnloadHooked = false;
  * 폴링이 쓰는 fetchSyncMark 와 같은 표를 읽지만 쓰임이 다르다 — 그쪽은
  * '바뀌었나' 만 보고, 이쪽은 사람에게 보여줄 값이다.
  *
- * @returns { finishedAt, members, attendance, lunch, homework } | null
+ * @returns { finishedAt, seconds, members, attendance, lunch, homework } | null
+ *   seconds — 버튼을 누른 때부터 걸린 시간. 모르면 null (supabase/dg_sync_seconds.sql)
  */
 /**
  * 대상(기수)을 알고 있는가 — 받아 왔거나 지난번 것을 기억하고 있거나.
@@ -1597,14 +1598,23 @@ export function knowsCohort() {
 export async function getLastSync(cohortId) {
   const id = cohortId || getCachedCohortId();
   if (!id) return null;
+  const read = (cols) => sbSelect(
+    `dg_sync_log?select=${cols}&cohort_id=eq.${encodeURIComponent(id)}&order=finished_at.desc&limit=1`);
+  const cols = 'finished_at,members,attendance,lunch,homework';
   try {
-    const rows = await sbSelect(
-      `dg_sync_log?select=finished_at,members,attendance,lunch,homework` +
-      `&cohort_id=eq.${encodeURIComponent(id)}&order=finished_at.desc&limit=1`);
+    let rows;
+    try {
+      rows = await read(cols + ',seconds');
+    } catch (err) {
+      // 열이 아직 없으면 시각만 읽는다. 여기서 포기하면 멀쩡한 기록을 '없다' 고 말한다.
+      if (!/seconds/.test(err?.message || '')) throw err;
+      rows = await read(cols);
+    }
     if (!rows || !rows.length) return null;     // 표는 있는데 줄이 없다
     const r = rows[0];
     return {
       finishedAt: r.finished_at || null,
+      seconds: r.seconds ?? null,
       members: r.members ?? null,
       attendance: r.attendance ?? null,
       lunch: r.lunch ?? null,
@@ -1654,12 +1664,17 @@ async function fetchSyncMark(cohortId) {
  * @param {number} opts.burstMs     이 시간 동안만 intervalMs 로 촘촘히 보고,
  *                                  지나면 평상시 간격으로 돌아온다.
  *                                  '시트에서 가져오기' 직후에 쓴다.
+ * @param {string} opts.since       지금 화면이 알고 있는 끝 표시. 화면을 연 지 2분이 안 되어 아직
+ *                                  한 번도 안 봤을 때만 쓴다. 안 주면 첫 번째로 본 것을 기준으로
+ *                                  삼는데, 다른 창에 다녀오는 사이 끝났으면 그 끝 표시가 기준이
+ *                                  되어 새로 읽지 않는다.
  */
 export function startAutoRefresh(opts = {}) {
-  const { intervalMs = POLL_INTERVAL_MS, burstMs = 0 } =
+  const { intervalMs = POLL_INTERVAL_MS, burstMs = 0, since = null } =
     (typeof opts === 'number') ? { intervalMs: opts } : (opts || {});
 
   stopAutoRefresh();
+  if (lastSyncMark === null) lastSyncMark = since;
   // 돌고 있던 tick 이 await 중이면 그 finally 가 타이머를 다시 건다.
   // 세대를 올려 두면 옛 루프는 거기서 스스로 멈춘다 (안 그러면 둘이 같이 돈다).
   const gen = ++pollGen;

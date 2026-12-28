@@ -26,7 +26,7 @@ node tests/verify-print.mjs       # 하나만
 | `verify-login.mjs` | 관리자 로그인(Supabase) — 맞으면 바로, 틀렸을 때만 알림 · 옛 뒷문/가짜 토큰/관리자 표시 없는 계정은 못 들어감 · 토큰 새로 받기 · **저장소에 옛 비밀번호 글자가 없는가** |
 | `verify-links.mjs` | 안내방 버튼 — 조 방·부서 방, 대소문자가 어긋난 링크 키 |
 | `verify-mobile.mjs` | 폰 크기에서 버튼·표가 깨지지 않는가 |
-| `verify-sync-btn.mjs` | 시트 동기화 버튼 · 자동 새로고침(`dg_sync_log` 끝 표시) |
+| `verify-sync-btn.mjs` | 시트 동기화 버튼 · 자동 새로고침(`dg_sync_log` 끝 표시) · 5초마다 지난 시간 · 걸린 시간 |
 | `verify-sync-retry.mjs` | 동기화 — GAS 가 한 번 삐끗해도 그날 일이 날아가지 않는가 · 읽기 열쇠를 실어 보내되 **로그에 안 찍는가** |
 | `verify-sync-purge.mjs` | 시트에서 지운 출석이 DB 에서도 지워지는가 · **함부로 안 지우는가**(안전장치) |
 | `verify-sync-report.mjs` | 동기화 기록 — 공개 로그에 실명이 새지 않는가 · 안 맞는 아이디 갈래 |
