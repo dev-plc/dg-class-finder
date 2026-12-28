@@ -51,15 +51,15 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=153';
+} from './scripts/members-data.js?v=155';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=153';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=155';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=153';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=153';
-import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=153';
-import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=153';
+import { matches as hangulMatches } from './scripts/hangul.js?v=155';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=155';
+import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=155';
+import { openOnsite, setupOnsite } from './scripts/admin-onsite.js?v=155';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -2904,15 +2904,38 @@ prAllToggleBtn?.addEventListener('click', () => {
     prSetAll(prAllToggleBtn.dataset.action !== 'none');
 });
 
+// 펼친 메뉴(메모 · 부분 선택)는 출석부를 밀지 않고 **위에 겹친다** (v154).
+//
+// 밀면 닫을 때 출석부가 그만큼 도로 올라와 화면이 출렁인다. 조작부가 늘어난 만큼 아래 여백을
+// 빼서, 열든 닫든 출석부 자리와 스크롤이 1px 도 안 움직이게 한다 (admin.css --pr-extra).
+// 메모를 넣어 목록이 길어지는 것처럼 열린 채로 높이가 바뀌는 것은 ResizeObserver 가 그리기 전에 맞춘다.
+const prControls = prPreview?.parentElement?.querySelector('.pr-controls');
+let prClosedH = 0;      // 둘 다 접혔을 때의 높이
+function prFloatPanels() {
+    const h = prControls?.getBoundingClientRect().height;   // offsetHeight 는 반올림이라 1px 씩 어긋난다
+    if (!h) return;     // 다른 탭을 보는 중
+    const open = [prMemoPanel, prPickList].some(el => el && !el.hidden);
+    if (!open) prClosedH = h;
+    prControls.style.setProperty('--pr-extra', `${open && prClosedH ? h - prClosedH : 0}px`);
+}
+// 높이를 바꾸는 일은 이 안에서 한다. 줄어든 높이에 옛 여백이 겹치면 문서가 잠깐 짧아지고,
+// 맨 아래를 보던 중이면 브라우저가 스크롤을 당겨 버린다 — 그래서 여백부터 되돌려 놓고 바꾼다.
+function prKeepStill(change) {
+    prControls?.style.setProperty('--pr-extra', '0px');
+    change();
+    prFloatPanels();
+}
+if (prControls && window.ResizeObserver) new ResizeObserver(prFloatPanels).observe(prControls);
+
 // 열고 닫기만 한다. 연 상태를 기억하지는 않는다 — 늘 떠 있는 게 거슬려서
 // 접은 것이므로, 화면을 새로 열면 다시 접힌 채로 시작하는 게 맞다.
-prPickToggle?.addEventListener('click', () => {
+prPickToggle?.addEventListener('click', () => prKeepStill(() => {
     if (!prPickList) return;
     prPickList.hidden = !prPickList.hidden;
     // 메모와 같이 펼치면 출석부가 안 보인다 — 하나만 연다
     if (!prPickList.hidden && prMemoPanel && !prMemoPanel.hidden) { prMemoPanel.hidden = true; renderPrMemoPanel(); }
     updatePrCount();
-});
+}));
 
 document.getElementById('prPrintBtn')?.addEventListener('click', () => {
     if (!prPreview) return;
@@ -3193,7 +3216,9 @@ function renderPrMemoStatus() {
     prMemoStatus.classList.toggle('bad', !!prMemoMsg && prMemoMsgBad);
 }
 
-function renderPrMemoPanel() {
+function renderPrMemoPanel() { prKeepStill(drawPrMemoPanel); }
+
+function drawPrMemoPanel() {
     const now = prMemosNow();
     const teamsWith = new Set(now.flatMap(m => m.teams));
     const countEl = document.getElementById('prMemoCount');
@@ -3211,7 +3236,7 @@ function renderPrMemoPanel() {
         prMemoToggle.disabled = !prReady;
         prMemoToggle.classList.toggle('on', open);
         prMemoToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        prMemoToggle.textContent = open ? '✕ 메모 닫기' : '📝 메모 넣기 ▾';
+        prMemoToggle.textContent = open ? '📝 메모 닫기 ✕' : '📝 메모 넣기 ▾';
     }
     if (!open || !prMemoChips) return;
 
@@ -3399,18 +3424,20 @@ function prMemoSay(msg, bad = false) {
 prMemoText?.addEventListener('input', () => { prMemoSay(''); prMemoGrow(); });
 document.querySelectorAll('input[name="prMemoPlace"]').forEach(r =>
     r.addEventListener('change', () => prMemoSay('')));
-prMemoPickBtn?.addEventListener('click', () => {
+prMemoPickBtn?.addEventListener('click', () => prKeepStill(() => {
     if (prMemoPicks) prMemoPicks.hidden = !prMemoPicks.hidden;
     renderPrMemoPanel();
-});
+}));
 
 prMemoToggle?.addEventListener('click', () => {
     if (!prMemoPanel) return;
-    prMemoPanel.hidden = !prMemoPanel.hidden;
-    if (!prMemoPanel.hidden && prPickList && !prPickList.hidden) { prPickList.hidden = true; updatePrCount(); }
-    prMemoSay('');
-    if (!prMemoPanel.hidden) prMemoNote = null;   // 옮겼다는 말은 목록을 열어 보면 된 것이다
-    renderPrMemoPanel();
+    prKeepStill(() => {
+        prMemoPanel.hidden = !prMemoPanel.hidden;
+        if (!prMemoPanel.hidden && prPickList && !prPickList.hidden) { prPickList.hidden = true; updatePrCount(); }
+        prMemoSay('');
+        if (!prMemoPanel.hidden) prMemoNote = null;   // 옮겼다는 말은 목록을 열어 보면 된 것이다
+        renderPrMemoPanel();
+    });
     if (!prMemoPanel.hidden) { prMemoText?.focus(); prRefreshMemos(); }
 });
 

@@ -1592,7 +1592,8 @@ body.dark-mode .ab-note.warn { color: #fbbf24; }
     flex-direction: column;
     gap: 8px;
     padding: 12px 14px;
-    margin-bottom: 14px;
+    /* 펼친 메뉴가 차지한 높이를 뺀다 — 출석부를 밀지 않고 위에 겹친다 (admin.js prFloatPanels) */
+    margin-bottom: calc(14px - var(--pr-extra, 0px));
     background: var(--white);
     border-radius: 14px;
     box-shadow: var(--shadow-md);
