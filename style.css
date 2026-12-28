@@ -947,6 +947,7 @@ body.large-text .map-image {
 }
 .session-picker label {
     font-size: 0.95rem;
+    white-space: nowrap;
 }
 
 /* 시트에 적힌 특수 표기 (돌봄 · - 등). 앱에서는 바꾸지 않는다. */
@@ -1029,6 +1030,116 @@ body.large-text .map-image {
     cursor: default;
 }
 .attendance-save-btn:not(:disabled):hover { opacity: 0.92; }
+/* 어두운 화면에서는 --midnight-blue 가 밝은 색으로 바뀐다. 흰 글씨를 그대로 두면 안 보인다. */
+body.dark-mode .attendance-save-btn:not(:disabled) { color: #1B3B6F; }
+
+/* ============================================================
+   김밥 신청 (받는 동안에만) — 출석과 헷갈리지 않게 바탕색 · 세로줄 · 단추 모양을 달리한다
+   ============================================================ */
+.lr-note {
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid #F2C66D;
+    border-radius: 10px;
+    background: #FFF4DC;
+    color: #7A3E00;
+    font-size: 13px;
+    line-height: 1.5;
+    word-break: keep-all;
+}
+.lr-note[hidden] { display: none; }
+.lr-top { display: flex; flex-direction: column; min-width: 0; }
+.lr-top b { font-size: 15px; }
+.lr-when { font-size: 14px; font-weight: 700; }
+.lr-acts { display: flex; gap: 8px; margin-top: 10px; }
+.lr-acts .lr-act { flex: 1 1 0; }
+.lr-act {
+    flex: none;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1.5px solid #B45309;
+    border-radius: 8px;
+    background: #fff;
+    color: #8A3D00;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.lr-memo {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid #F2C66D;
+    color: #4A3414;
+}
+.lr-memo p { margin: 0; min-width: 0; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.team-member-list-grid.with-lunch {
+    display: block;
+    border: 1px solid #E1E5EC;
+    border-radius: 12px;
+    overflow: hidden;
+}
+.lr-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 112px;
+    align-items: stretch;
+    border-top: 1px solid #E9ECF1;
+    background: var(--white);
+}
+.lr-row:first-child { border-top: 0; }
+.lr-l { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 8px 12px; }
+label.lr-l { cursor: pointer; }
+.lr-l input { flex: none; width: 22px; height: 22px; accent-color: #1B3B6F; }
+.lr-l .attendance-badge { min-width: 22px; height: 22px; }
+.lr-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+.lr-prev { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #8A5A12; }
+.lr-r {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 8px;
+    border-left: 2px solid #F2C66D;
+    background: #FFF9EC;
+}
+.lr-head .lr-l, .lr-head .lr-r { min-height: 38px; font-size: 13px; font-weight: 700; }
+.lr-head .lr-l { background: #E8EEF8; color: #1B3B6F; }
+.lr-head .lr-r { background: #FFE9BD; color: #7A3E00; }
+.lr-head small { font-size: 12px; }
+.lr-btn {
+    width: 92px;
+    min-height: 42px;
+    border: 1.5px dashed #C98A2B;
+    border-radius: 21px;
+    background: #fff;
+    color: #8A5A12;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.lr-btn[aria-pressed="true"] { border: 1.5px solid #B45309; background: #B45309; color: #fff; }
+.lr-btn:focus-visible, .lr-act:focus-visible { outline: 3px solid #7FA5E8; outline-offset: 2px; }
+.attendance-save-info em { font-style: normal; color: #9A4600; }
+.attendance-save-info { line-height: 1.5; }
+
+body.dark-mode .lr-note { background: #3A2E17; border-color: #8A6A2B; color: #FCD9A0; }
+body.dark-mode .lr-memo { border-color: #8A6A2B; color: #F5E6CC; }
+body.dark-mode .lr-act { background: transparent; border-color: #D9A44A; color: #FCD9A0; }
+body.dark-mode .team-member-list-grid.with-lunch { border-color: #444; }
+body.dark-mode .lr-row { border-color: #444; }
+body.dark-mode .lr-prev { color: #E9BE73; }
+body.dark-mode .lr-r { background: #2E2617; border-color: #8A6A2B; }
+body.dark-mode .lr-head .lr-l { background: #2A3558; color: #DCE6FA; }
+body.dark-mode .lr-head .lr-r { background: #4A3816; color: #FCD9A0; }
+body.dark-mode .lr-btn[aria-pressed="false"] { background: transparent; border-color: #C98A2B; color: #F2CB88; }
+body.dark-mode .attendance-save-info em { color: #FBBF24; }
 
 /* ============================================================
    조 전체 출석표 (매트릭스)

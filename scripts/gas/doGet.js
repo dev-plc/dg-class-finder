@@ -1,4 +1,4 @@
-// DGfinder — Google Apps Script 전체 코드 (v36)
+// DGfinder — Google Apps Script 전체 코드 (v37)
 //
 // ===========================================================================
 // ⚠️ 붙여넣는 곳: **dev 계정의 독립 Apps Script 프로젝트**
@@ -36,6 +36,17 @@
 // 두 곳에서 쓰면 어느 쪽이 최신인지 판단할 근거가 사라진다. 그래서 쓰기는
 // 언제나 시트로 모으고, DB 는 비추기만 한다. 어긋나도 다음 밀어넣기가 맞춘다.
 // ---------------------------------------------------------------------------
+//
+// v37 — dev 계정 독립 프로젝트
+//   - **김밥 신청 저장** — action:'lunch'. 조장이 앱에서 출석과 함께 넣은 신청을 DG신청 탭에 적고
+//     이어서 DB(dg_lunch_requests · dg_lunch)에 넣는다. 관리자 화면 '김밥 신청' 탭도 이것을 쓴다.
+//       · 조장은 **자기 조만 · 받는 동안만 · 정해진 주만.** 받는 중인가는 DB 함수 dg_lunch_window 가 정한다
+//       · 관리자 토큰이 있으면 마감 뒤에도, 다른 주로도 고칠 수 있다
+//       · 적는 꼴은 폼과 같다('3월' · '5강만,6강만'). 뺄 때는 줄을 지우지 않고 '미신청' 으로 바꾼다
+//       · 같은 것을 두 번 저장해도 줄이 늘지 않는다
+//   - 조장 · 자기 조 확인을 함수(DG_denyNotTutor_)로 떼어 출석 저장과 같이 쓴다. 출석 쪽 동작은 그대로다.
+//   - ⚠️ 앱 v143 보다 **먼저 올려도 된다** (옛 앱은 이 기능을 안 부른다). 뒤에 올리면 그 사이
+//     김밥 저장만 '옛 버전' 안내로 실패한다. supabase/dg_lunch_request.sql 이 먼저 있어야 한다.
 //
 // v36 — dev 계정 독립 프로젝트
 //   - **기수 마무리 백업** — action:'archive'. 시트의 탭을 줄 그대로 DB(dg_archive)에 담는다.
@@ -205,13 +216,14 @@
 //    둘이면 하나가 조용히 진다. 메뉴가 필요하면 기존 onOpen 안에서
 //    DG_addMenu(ui) 를 부르게 한다.
 
-var DG_VERSION = 36;
+var DG_VERSION = 37;
 
 var DG_SHEET_ID = "1esF3oBjGq1PPMHae__LZNRgEvlwxVmNW4Ciz-qjM0zE";
 var DG_TAB_ROSTER = "출석부(DB)";
 var DG_TAB_LINKS = "DG링크";
 var DG_TAB_LUNCH = "김밥";
 var DG_TAB_HOMEWORK = "과제제출";
+var DG_TAB_REQUEST = "DG신청";      // 김밥 신청 원본 (v37 부터 앱이 여기에 적는다)
 
 // 앱이 쓸 수 있는 상태값. 여기 없는 값은 거부한다.
 //
@@ -810,6 +822,36 @@ function DG_isTutorRole_(role) {
   return /조장|서브튜터|관리자/.test(String(role == null ? '' : role));
 }
 
+function DG_lowerRow_(row) {
+  return row.map(function (h) { return String(h).trim().toLowerCase(); });
+}
+
+/**
+ * 저장하는 사람(by)이 조장이고 저장하려는 사람(ids)이 전부 그 사람의 조인가 (v35).
+ * 괜찮으면 빈 글, 아니면 거절하는 까닭. 출석 저장과 김밥 신청 저장이 같이 쓴다.
+ * 명단에 없는 id 는 걸지 않는다 — 부른 쪽이 missing 으로 돌려주고, 어차피 쓰지 않는다.
+ */
+function DG_denyNotTutor_(values, headIdx, rowOf, by, ids, what) {
+  by = by && typeof by === 'object' ? by : {};
+  var byId = DG_normalizeId_(by.name) + String(by.phone == null ? '' : by.phone).replace(/[^0-9]/g, '');
+  var head = DG_lowerRow_(values[headIdx]);
+  var teamIdx = head.indexOf('team'), roleIdx = head.indexOf('role');
+  var cell = function (r, c) { return String(values[r][c] == null ? '' : values[r][c]).trim(); };
+
+  if (teamIdx === -1 || roleIdx === -1) {
+    return "시트에서 'team' · 'role' 열을 찾지 못해 조장인지 확인할 수 없습니다.";
+  }
+  if (!DG_normalizeId_(by.name) || rowOf[byId] === undefined) return '저장하는 사람을 명단에서 찾지 못했습니다.';
+  if (!DG_isTutorRole_(cell(rowOf[byId], roleIdx))) return '조장 · 서브튜터만 ' + what + ' 저장할 수 있습니다.';
+  var team = cell(rowOf[byId], teamIdx);
+  if (!team) return '저장하는 사람의 조를 알 수 없습니다.';
+  for (var i = 0; i < ids.length; i++) {
+    var r = rowOf[ids[i]];
+    if (r !== undefined && cell(r, teamIdx) !== team) return '자기 조가 아닌 사람이 섞여 있습니다.';
+  }
+  return '';
+}
+
 function DG_adminRequired_() {
   return DG_json({
     success: false,
@@ -841,6 +883,9 @@ function doPost(e) {
       if (!DG_isAdmin_(body.token)) return DG_adminRequired_();
       return DG_json(DG_archive_(body));
     }
+
+    // 김밥 신청 (v37). 잠금은 안에서 잡는다.
+    if (body && body.action === 'lunch') return DG_json(DG_lunch_(body));
 
     var tz = Session.getScriptTimeZone();
 
@@ -885,10 +930,6 @@ function doPost(e) {
       if (entries[ei].status === '') { erasing = true; break; }
     }
     if (erasing && !isAdmin) return DG_adminRequired_();
-
-    // 저장하는 사람 (v35). 관리자가 아니면 이 사람이 조장인지 · 자기 조인지 아래에서 확인한다.
-    var by = (body.by && typeof body.by === 'object') ? body.by : {};
-    var byId = DG_normalizeId_(by.name) + String(by.phone == null ? '' : by.phone).replace(/[^0-9]/g, '');
 
     // ---- 잠금 -------------------------------------------------------------
     // 컬럼을 읽고 쓰는 사이에 다른 사람이 저장하면 그 변경이 조용히 사라진다.
@@ -943,34 +984,8 @@ function doPost(e) {
       // 저장하려는 사람이 전부 그 사람의 조여야 한다. 하나라도 어긋나면 **아무것도 안 쓴다**
       // (반만 쓰면 화면과 시트가 어긋난다).
       if (!isAdmin) {
-        var loweredHead = headerRow.map(function (h) { return String(h).trim().toLowerCase(); });
-        var teamIdx = loweredHead.indexOf('team');
-        var roleIdx = loweredHead.indexOf('role');
-        var cellText = function (r, c) { return String(values[r][c] == null ? '' : values[r][c]).trim(); };
-        var deny = '';
-
-        if (teamIdx === -1 || roleIdx === -1) {
-          deny = "시트에서 'team' · 'role' 열을 찾지 못해 조장인지 확인할 수 없습니다.";
-        } else if (!DG_normalizeId_(by.name) || rowOf[byId] === undefined) {
-          deny = '저장하는 사람을 명단에서 찾지 못했습니다.';
-        } else if (!DG_isTutorRole_(cellText(rowOf[byId], roleIdx))) {
-          deny = '조장 · 서브튜터만 출석을 저장할 수 있습니다.';
-        } else {
-          var byTeam = cellText(rowOf[byId], teamIdx);
-          if (!byTeam) {
-            deny = '저장하는 사람의 조를 알 수 없습니다.';
-          } else {
-            for (var ti2 = 0; ti2 < entries.length; ti2++) {
-              var tr2 = rowOf[entries[ti2].id];
-              // 명단에 없는 사람은 아래에서 missing 으로 돌려준다 — 어차피 쓰지 않는다.
-              if (tr2 !== undefined && cellText(tr2, teamIdx) !== byTeam) {
-                deny = '자기 조가 아닌 사람이 섞여 있습니다.';
-                break;
-              }
-            }
-          }
-        }
-
+        var deny = DG_denyNotTutor_(values, headerRowIdx, rowOf, body.by,
+                                    entries.map(function (x) { return x.id; }), '출석을');
         if (deny) {
           return DG_json({ success: false, version: DG_VERSION, code: 'not-tutor', message: deny });
         }
@@ -1057,6 +1072,271 @@ function doPost(e) {
 }
 
 // ===========================================================================
+// 김밥 신청 저장 (v37) — 앱에서 받은 신청을 DG신청 탭에 적고, 이어서 DB 에 넣는다
+//
+// 적는 꼴은 폼이 적던 것과 같다: 한 달 전체는 '3월', 몇 주만이면 '5강만,6강만'.
+// 김밥 탭의 수식이 그것을 읽으므로 시트 쪽 일은 바뀌지 않는다.
+//   · 이름이 겹치는 주(자유교제)는 날짜로 적는다: '8/2만' (읽는 수식은 dgArchive.gs v8 이 맞춘다)
+//   · 뺄 때는 줄을 지우지 않고 '미신청' 으로 바꾼다
+//   · 그 달만 고친다. 한 줄에 다른 달이 같이 적혀 있으면 다른 달은 남긴다
+//   · 수식 칸(Team · 담당교역자)은 건드리지 않는다
+// ===========================================================================
+
+/** body = { action:'lunch', month:'2027-03', people:[{ name, phone, dates:['2027-03-07', …] }], by, token } */
+function DG_lunch_(body) {
+  var fail = function (message, code) {
+    return { success: false, version: DG_VERSION, code: code || 'lunch', message: message };
+  };
+  var tz = Session.getScriptTimeZone();
+  var month = String(body.month || '');
+  var list = body.people;
+  if (!/^\d{4}-\d{2}$/.test(month)) return fail('어느 달의 신청인지 알 수 없습니다.');
+  if (Object.prototype.toString.call(list) !== '[object Array]' || !list.length) return fail('저장할 대상이 없습니다.');
+  if (list.length > DG_MAX_BATCH) return fail('한 번에 저장할 수 있는 인원을 넘었습니다 (' + DG_MAX_BATCH + '명).');
+
+  var want = {};    // id → { name, phone, dates }
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i] || {};
+    var name = DG_normalizeId_(p.name), phone = String(p.phone == null ? '' : p.phone).replace(/[^0-9]/g, '');
+    if (!name) return fail('이름이 없는 항목이 있습니다.');
+    // dates 가 빠졌으면 '신청 안 함' 으로 여기지 않는다 — 있던 신청이 말없이 지워진다.
+    if (Object.prototype.toString.call(p.dates) !== '[object Array]') return fail('받을 날짜가 없는 항목이 있습니다.');
+    var dates = p.dates.map(String).sort().filter(function (d, k, all) { return all.indexOf(d) === k; });
+    want[name + phone] = { name: name, phone: phone, dates: dates };
+  }
+  var ids = Object.keys(want);
+
+  if (!DG_prop('DG_SUPABASE_URL') || !DG_prop('DG_SUPABASE_SERVICE_KEY')) {
+    return fail('스크립트 속성 DG_SUPABASE_URL / DG_SUPABASE_SERVICE_KEY 가 없습니다.');
+  }
+  var cohort = DG_currentCohort();
+  if (!cohort) return fail("출석부(DB) A1 에 'DG-2026' 같은 기수 표식이 없어 저장하지 않았습니다.", 'no-cohort');
+
+  // 관리자는 마감 뒤에도, 정해 둔 기간 밖의 주도 고칠 수 있다. 조장은 받는 동안 · 정해진 주만.
+  var isAdmin = body.token ? DG_isAdmin_(body.token) : false;
+  if (!isAdmin) {
+    var win = DG_dbCall_('post', 'rpc/dg_lunch_window', { p_cohort: cohort });
+    if (!win.open || win.month !== month) return fail('지금은 김밥 신청을 받지 않습니다.', 'lunch-closed');
+    var outside = ids.some(function (id) {
+      return want[id].dates.some(function (d) { return win.dates.indexOf(d) === -1; });
+    });
+    if (outside) return fail('신청 기간이 바뀌었습니다. 화면을 새로 고친 뒤 다시 저장해 주세요.', 'lunch-closed');
+  }
+
+  // 출석 저장과 같은 잠금이다. 줄을 찾고 쓰는 사이에 다른 저장이 끼면 같은 사람의 줄이 둘 생긴다.
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return fail('다른 저장이 진행 중입니다. 잠시 후 다시 시도해 주세요.');
+  try {
+    var ss = SpreadsheetApp.openById(DG_SHEET_ID);
+    var roster = ss.getSheetByName(DG_TAB_ROSTER);
+    if (!roster) return fail("'" + DG_TAB_ROSTER + "' 시트를 찾을 수 없습니다.");
+    var values = roster.getDataRange().getValues();
+    var headIdx = DG_findHeaderRow(values);
+    if (headIdx === -1) return fail("'id' 열을 찾을 수 없습니다.");
+    var idIdx = DG_lowerRow_(values[headIdx]).indexOf('id');
+    var rowOf = {};
+    for (var r = headIdx + 1; r < values.length; r++) {
+      var rid = DG_normalizeId_(values[r][idIdx]);
+      if (rid) rowOf[rid] = r;
+    }
+
+    if (!isAdmin) {
+      var deny = DG_denyNotTutor_(values, headIdx, rowOf, body.by, ids, '김밥 신청을');
+      if (deny) return fail(deny, 'not-tutor');
+    }
+
+    var days = DG_lunchDays_(ss, tz, values, headIdx);
+    var inMonth = days.filter(function (d) { return d.date.slice(0, 7) === month; }).map(function (d) { return d.date; });
+    if (!inMonth.length) return fail('수업이 없는 달입니다.');
+    var stray = ids.some(function (id) {
+      return want[id].dates.some(function (d) { return inMonth.indexOf(d) === -1; });
+    });
+    if (stray) return fail('그 달의 수업일이 아닌 날짜가 있습니다.');
+
+    var missing = [], people = [];
+    ids.forEach(function (id) {
+      if (rowOf[id] === undefined) { missing.push(id); return; }
+      // DG신청의 ID 는 명단에 적힌 **그대로** 적는다. 김밥 탭 수식이 글자를 그대로 견준다.
+      people.push({ id: String(values[rowOf[id]][idIdx]), dates: want[id].dates });
+    });
+    if (people.length) DG_writeLunch_(ss, month, people, days);
+
+    // 시트에는 적혔다. DB 가 안 되면 그대로 두고 한 번 더 누르게 한다 — 시트는 이미 같으므로 줄이 안 는다.
+    var done;
+    try {
+      done = people.length ? DG_dbCall_('post', 'rpc/dg_lunch_apply', {
+        p_cohort: cohort, p_month: month,
+        p_people: ids.filter(function (id) { return rowOf[id] !== undefined; }).map(function (id) { return want[id]; }),
+        // 관리자로 로그인한 브라우저에서 조장 화면을 쓴 것은 조장이 넣은 것이다.
+        p_by_admin: isAdmin && !body.by
+      }) : { saved: 0, missing: [] };
+    } catch (dbErr) {
+      Logger.log('김밥 신청 DB 저장 실패: ' + String(dbErr.message || dbErr));
+      return fail('시트에는 적혔는데 앱 기록에 넣지 못했습니다. 저장을 한 번 더 눌러 주세요.', 'lunch-db');
+    }
+    return { success: true, version: DG_VERSION, month: month, saved: done.saved, missing: missing.concat(done.missing || []) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 회차마다 { date, label }. 이름은 김밥 탭에 적힌 것을 먼저 쓴다 — 읽는 수식이 그 줄과 견준다. */
+function DG_lunchDays_(ss, tz, values, headIdx) {
+  var sessions = DG_buildSessions(values[headIdx], tz);
+  var labels = DG_readSessionLabels(values, headIdx, sessions).map;
+  var sheet = ss.getSheetByName(DG_TAB_LUNCH);
+  if (sheet) {
+    var top = sheet.getRange(1, 1, Math.min(DG_HEADER_SCAN_ROWS, sheet.getLastRow()), sheet.getLastColumn()).getValues();
+    var h = DG_findHeaderRow(top);
+    if (h > 0) {
+      DG_buildSessions(top[h], tz, { lenient: true }).forEach(function (s) {
+        var t = String(top[h - 1][s.col] == null ? '' : top[h - 1][s.col]).trim();
+        if (t) labels[s.date] = t;
+      });
+    }
+  }
+  return sessions.map(function (s) { return { date: s.date, label: labels[s.date] || '' }; });
+}
+
+var DG_mdText_ = function (iso) { return Number(iso.slice(5, 7)) + '/' + Number(iso.slice(8)); };
+
+/** 시작주차 한 항목이 뜻하는 날짜들. **김밥 탭의 수식과 같은 규칙이다.** 모르는 글이면 빈 배열 */
+function DG_lunchItemDates_(item, days) {
+  var m = item.match(/^(\d{1,2})월$/);
+  if (m) return DG_pickDates_(days, function (d) { return Number(d.date.slice(5, 7)) === Number(m[1]); });
+  if (/만$/.test(item)) {
+    var only = item.slice(0, -1);
+    return DG_pickDates_(days, function (d) { return d.label === only || DG_mdText_(d.date) === only; });
+  }
+  var from = days.filter(function (d) { return d.label && d.label === item; })[0];     // '5강' = 그 주부터 그 달 끝까지
+  if (!from) return [];
+  return DG_pickDates_(days, function (d) { return d.date.slice(0, 7) === from.date.slice(0, 7) && d.date >= from.date; });
+}
+function DG_pickDates_(days, test) {
+  return days.filter(test).map(function (d) { return d.date; });
+}
+
+/** 날짜들을 시작주차 칸에 적을 글로 */
+function DG_lunchText_(month, dates, days) {
+  var all = days.filter(function (d) { return d.date.slice(0, 7) === month; });
+  if (dates.length === all.length) return Number(month.slice(5)) + '월';
+  return all.filter(function (d) { return dates.indexOf(d.date) !== -1; }).map(function (d) {
+    var same = days.filter(function (x) { return x.label === d.label; }).length;
+    return (d.label && same === 1 && d.label.indexOf(',') === -1 ? d.label : DG_mdText_(d.date)) + '만';
+  }).join(',');
+}
+
+/**
+ * DG신청 탭을 고친다. people = [{ id: 명단에 적힌 그대로, dates }]
+ * 이미 그렇게 적혀 있으면 아무것도 안 쓴다. 적은 뒤 다시 읽어, 그대로 남았는지 본다.
+ */
+function DG_writeLunch_(ss, month, people, days) {
+  var sheet = ss.getSheetByName(DG_TAB_REQUEST);
+  if (!sheet) throw new Error("'" + DG_TAB_REQUEST + "' 시트를 찾을 수 없습니다.");
+  var rows = sheet.getDataRange().getValues();
+  var head = DG_findHeaderRow(rows);
+  var names = head === -1 ? [] : DG_lowerRow_(rows[head]);
+  var col = { id: names.indexOf('id'), on: names.indexOf('김밥'), week: names.indexOf('시작주차'),
+              at: names.indexOf('타임스탬프'), mail: names.indexOf('이메일 주소') };
+  if (col.id === -1 || col.on === -1 || col.week === -1) {
+    throw new Error("'" + DG_TAB_REQUEST + "' 탭에서 'ID' · '김밥' · '시작주차' 열을 찾지 못했습니다.");
+  }
+
+  var text = function (r, c) { return String(rows[r][c] == null ? '' : rows[r][c]).trim(); };
+  var mine = {}, last = head;
+  for (var r = head + 1; r < rows.length; r++) {
+    var id = String(rows[r][col.id]);
+    if (id) (mine[id] = mine[id] || []).push(r);
+    // 아래쪽에 수식 · 고르는 칸만 미리 깔린 빈 줄이 1,500줄쯤 있다. 사람이 적은 칸으로 끝을 찾는다.
+    if (id || text(r, col.week) || (col.at !== -1 && text(r, col.at))) last = r;
+  }
+
+  var edits = [], added = [];         // edits: [줄, 열, 값]
+  people.forEach(function (p) {
+    var now = {}, pure = [], idle = [], change = [];
+    (mine[p.id] || []).forEach(function (r) {
+      var on = text(r, col.on) === '신청';
+      var inside = [], keep = [];     // 이 달의 날짜 · 남길 항목
+      text(r, col.week).split(',').map(function (x) { return x.trim(); }).filter(String).forEach(function (item) {
+        var hit = DG_lunchItemDates_(item, days);
+        var here = hit.filter(function (d) { return d.slice(0, 7) === month; });
+        if (!here.length) { keep.push(item); return; }
+        inside = inside.concat(here);
+        // '자유교제만' 처럼 여러 달에 걸린 항목은 다른 달 몫을 날짜로 남긴다.
+        hit.filter(function (d) { return d.slice(0, 7) !== month; })
+          .forEach(function (d) { keep.push(DG_mdText_(d) + '만'); });
+      });
+      if (!inside.length) return;
+      if (on) inside.forEach(function (d) { now[d] = true; });
+      if (keep.length) { if (on) change.push([r, col.week, keep.join(',')]); }
+      else (on ? pure : idle).push(r);
+    });
+    if (Object.keys(now).sort().join() === p.dates.join()) return;      // 이미 그렇게 적혀 있다
+
+    edits = edits.concat(change);
+    if (p.dates.length) {
+      var use = pure.length ? pure.shift() : idle[0];
+      var what = DG_lunchText_(month, p.dates, days);
+      if (use === undefined) added.push({ id: p.id, what: what });
+      else edits.push([use, col.on, '신청'], [use, col.week, what]);
+    }
+    pure.forEach(function (r) { edits.push([r, col.on, '미신청']); });
+  });
+  if (!edits.length && !added.length) return;
+
+  // '3월' · '8/2만' 이 날짜로 바뀌지 않게 글자 칸으로 만든다. 표(Table)의 형식이 정해진 열이면
+  // 구글이 거절하는데, 그때는 그 형식을 따른다. 제대로 들어갔는지는 아래에서 다시 읽어 본다.
+  var asText = function (range) { try { range.setNumberFormat('@'); } catch (e) { /* 표의 열 */ } return range; };
+  edits.forEach(function (e) {
+    var cell = sheet.getRange(e[0] + 1, e[1] + 1);
+    (e[1] === col.week ? asText(cell) : cell).setValue(e[2]);
+  });
+
+  if (added.length) {
+    var first = last + 1, n = added.length;                             // 0 부터 센 줄
+    var short = first + n - sheet.getMaxRows();
+    if (short > 0) sheet.insertRowsAfter(sheet.getMaxRows(), short);
+    var put = function (c, pick, plain) {
+      if (c === -1) return;
+      var range = sheet.getRange(first + 1, c + 1, n, 1);
+      (plain ? asText(range) : range).setValues(added.map(function (a) { return [pick(a)]; }));
+    };
+    var at = new Date();
+    put(col.at, function () { return at; });
+    put(col.mail, function () { return '앱'; });
+    put(col.id, function (a) { return a.id; });
+    put(col.on, function () { return '신청'; });
+    put(col.week, function (a) { return a.what; }, true);
+    DG_copyRowFormulas_(sheet, head, last, first, n);
+    added.forEach(function (a, k) {
+      edits.push([first + k, col.id, a.id], [first + k, col.on, '신청'], [first + k, col.week, a.what]);
+    });
+  }
+  SpreadsheetApp.flush();
+
+  var lines = edits.map(function (e) { return e[0]; });
+  var top = Math.min.apply(null, lines), bottom = Math.max.apply(null, lines);
+  var back = sheet.getRange(top + 1, 1, bottom - top + 1, rows[head].length).getValues();
+  edits.forEach(function (e) {
+    if (String(back[e[0] - top][e[1]]) !== String(e[2])) {
+      throw new Error("'" + DG_TAB_REQUEST + "' 탭 " + (e[0] + 1) + '행에 적은 값이 그대로 남지 않았습니다. 관리자에게 알려 주세요.');
+    }
+  });
+}
+
+/** 새 줄에 수식(Team · 담당교역자)이 없으면 바로 윗줄의 것을 옮긴다. 있으면 그대로 둔다. */
+function DG_copyRowFormulas_(sheet, head, last, first, n) {
+  if (last <= head) return;                                             // 본이 될 줄이 없다
+  var width = sheet.getLastColumn();
+  var model = sheet.getRange(last + 1, 1, 1, width).getFormulas()[0];
+  var have = sheet.getRange(first + 1, 1, n, width).getFormulas();
+  model.forEach(function (f, c) {
+    if (!f || have.every(function (row) { return row[c]; })) return;
+    sheet.getRange(last + 1, c + 1).copyTo(sheet.getRange(first + 1, c + 1, n, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
+  });
+}
+
+// ===========================================================================
 // 기수 마무리 백업 (v36) — 시트의 탭을 줄 그대로 DB 에 담는다
 //
 // 새 기수에도 같은 시트를 쓰므로 이번 기수의 내용을 비워야 한다. 비우기 전에 여기로 담는다.
@@ -1088,14 +1368,14 @@ function DG_archive_(body) {
   if (body.step === 'start') {
     var absent = DG_ARCHIVE_TABS.filter(function (n) { return all.indexOf(n) === -1; });
     if (absent.length) return fail("시트에 '" + absent.join("' · '") + "' 탭이 없습니다. 탭 이름을 확인하세요.");
-    var made = DG_archiveCall_('post', 'dg_archive_runs', { cohort_id: cohort }, 'return=representation');
+    var made = DG_dbCall_('post', 'dg_archive_runs', { cohort_id: cohort }, 'return=representation');
     return { success: true, version: DG_VERSION, run: made[0].id, cohort: cohort, tabs: tabs,
              skipped: all.filter(function (n) { return tabs.indexOf(n) === -1; }) };
   }
 
   var run = String(body.run || '');
   if (!/^[0-9a-f-]{36}$/i.test(run)) return fail('백업 번호가 없습니다. 처음부터 다시 누르세요.');
-  var found = DG_archiveCall_('get', 'dg_archive_runs?select=cohort_id,finished_at,tabs&id=eq.' + run);
+  var found = DG_dbCall_('get', 'dg_archive_runs?select=cohort_id,finished_at,tabs&id=eq.' + run);
   if (!found.length || found[0].finished_at || found[0].cohort_id !== cohort) {
     return fail('이어서 할 수 있는 백업이 아닙니다. 처음부터 다시 누르세요.');
   }
@@ -1106,7 +1386,7 @@ function DG_archive_(body) {
     if (tabs.indexOf(name) === -1) return fail("백업할 탭이 아닙니다: '" + name + "'");
     var res = DG_archiveTab_(run, ss.getSheetByName(name), ss.getSpreadsheetTimeZone());
     kept[name] = res;
-    DG_archiveCall_('patch', 'dg_archive_runs?id=eq.' + run, { tabs: kept }, 'return=minimal');
+    DG_dbCall_('patch', 'dg_archive_runs?id=eq.' + run, { tabs: kept }, 'return=minimal');
     return { success: true, version: DG_VERSION, tab: name, rows: res.rows, notes: res.notes };
   }
 
@@ -1114,7 +1394,7 @@ function DG_archive_(body) {
     var left = tabs.filter(function (n) { return !kept[n]; });
     if (left.length) return fail('아직 담지 않은 탭이 있습니다: ' + left.join(', '));
     var at = new Date().toISOString();
-    DG_archiveCall_('patch', 'dg_archive_runs?id=eq.' + run, { finished_at: at }, 'return=minimal');
+    DG_dbCall_('patch', 'dg_archive_runs?id=eq.' + run, { finished_at: at }, 'return=minimal');
     var digests = {}, rows = 0;
     for (var t in kept) {
       if (!kept.hasOwnProperty(t)) continue;
@@ -1147,15 +1427,15 @@ function DG_archiveTab_(run, sheet, tz) {
   }
 
   var where = 'run_id=eq.' + run + '&tab=eq.' + encodeURIComponent(name);
-  DG_archiveCall_('delete', 'dg_archive?' + where, null, 'return=minimal');   // 같은 탭을 다시 담을 때 옛 줄이 안 섞이게
+  DG_dbCall_('delete', 'dg_archive?' + where, null, 'return=minimal');   // 같은 탭을 다시 담을 때 옛 줄이 안 섞이게
   for (var i = 0; i < rows.length; i += DG_ARCHIVE_CHUNK) {
-    DG_archiveCall_('post', 'dg_archive', rows.slice(i, i + DG_ARCHIVE_CHUNK), 'return=minimal');
+    DG_dbCall_('post', 'dg_archive', rows.slice(i, i + DG_ARCHIVE_CHUNK), 'return=minimal');
   }
 
   var line = function (x) { return JSON.stringify([x.row_no, x.cells, x.notes]); };
   var at = 0;
   while (true) {
-    var page = DG_archiveCall_('get', 'dg_archive?select=row_no,cells,notes&' + where + '&order=row_no&limit=1000&offset=' + at);
+    var page = DG_dbCall_('get', 'dg_archive?select=row_no,cells,notes&' + where + '&order=row_no&limit=1000&offset=' + at);
     for (var k = 0; k < page.length; k++, at++) {
       if (!rows[at] || line(page[k]) !== line(rows[at])) {
         throw new Error("'" + name + "' " + page[k].row_no + '행이 DB 에 다르게 들어갔습니다. 다시 누르세요.');
@@ -1202,7 +1482,8 @@ function DG_archiveStamp_(ss, value) {
   else ss.addDeveloperMetadata(DG_ARCHIVE_STAMP_KEY, value, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT);
 }
 
-function DG_archiveCall_(method, path, payload, prefer) {
+// DB 에 묻고 답을 받는다. 200 대가 아니면 던진다. 백업(v36)과 김밥 신청(v37)이 쓴다.
+function DG_dbCall_(method, path, payload, prefer) {
   var key = DG_prop('DG_SUPABASE_SERVICE_KEY');
   var headers = { apikey: key, Authorization: 'Bearer ' + key };
   if (prefer) headers.Prefer = prefer;
@@ -1210,7 +1491,10 @@ function DG_archiveCall_(method, path, payload, prefer) {
   if (payload) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(payload); }
   var res = UrlFetchApp.fetch(DG_prop('DG_SUPABASE_URL') + '/rest/v1/' + path, opts);
   var code = res.getResponseCode(), text = res.getContentText();
-  if (code === 404) throw new Error('백업 표가 없습니다. supabase/dg_archive.sql 을 Supabase SQL Editor 에서 한 번 실행하세요.');
+  if (code === 404) {
+    var sql = /dg_lunch/.test(path) ? ['김밥 신청 표가', 'dg_lunch_request.sql'] : ['백업 표가', 'dg_archive.sql'];
+    throw new Error(sql[0] + ' 없습니다. supabase/' + sql[1] + ' 을 Supabase SQL Editor 에서 한 번 실행하세요.');
+  }
   if (code < 200 || code >= 300) throw new Error('Supabase ' + code + ': ' + text.slice(0, 200));
   return text ? JSON.parse(text) : [];
 }

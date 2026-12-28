@@ -80,6 +80,7 @@ class Sheet {
       getNotes: () => cut(sh.notes),
       getValue: () => sh.values[r - 1][c - 1],
       setValue: (v) => { sh.values[r - 1][c - 1] = v; },
+      setFormula: (t) => { sh.formulas[r - 1][c - 1] = t; },
       clearContent: () => { if (sh.locked) throw new Error('보호된 시트'); each((R, C) => { sh.values[R][C] = ''; sh.formulas[R][C] = ''; }); },
       clearNote: () => each((R, C) => { sh.notes[R][C] = ''; }),
       at: { sh, r, c, nr, nc },
@@ -606,7 +607,10 @@ const backup = () => {
 };
 
 // 지어낸 이번 기수. 실제 시트의 꼴을 따른다 — 김밥 앞쪽 열은 옛 수식, 폼 응답 탭은 아래까지 수식이 깔려 있다
-const GOOD = '=IF(RIGHT(항목, 1)="만", H$5, H$6)', OLDF = '=IF(현재_날짜=F$6, $E7, 0)';
+const GOOD = '=LET(현재_항목, H$5, 현재_날짜, H$6, IF(RIGHT(항목, 1) = "만", IF(현재_항목 = LEFT(항목, LEN(항목) - 1), 1, 0)))';
+// '새 기수 시작' 뒤의 수식 (v8) — 날짜로 적은 신청('8/2만')도 읽는다
+const BYDATE = '=LET(현재_항목, H$5, 현재_날짜, H$6, IF(RIGHT(항목, 1) = "만", IF(OR(현재_항목 = LEFT(항목, LEN(항목) - 1), TEXT(현재_날짜, "m/d") = LEFT(항목, LEN(항목) - 1)), 1, 0)))';
+const OLDF = '=IF(현재_날짜=F$6, $E7, 0)';
 const D3 = ['2026-12-20', '2026-12-27', '2027-01-03'];
 const course = () => {
   const book = new Book('출석부', 'R'); active = book;
@@ -786,7 +790,7 @@ const all = (o) => Object.values(o).every(Boolean);
   ok("시작: 'DG-2027' 표식을 적는다", db.values[0][0] === 'DG-2027' && !props.DG_CLEAR_STATE, t);
   const lunch = c.at('김밥'), out = c.at('하차');
   ok('시작: 김밥 · 하차 탭의 강의명 · 날짜가 출석부(DB) 와 같아진다 (늘어난 열까지)', [[lunch, 4, 5], [out, 1, 3]].every(([s, r, k]) => NEW.every((d, i) => s.values[r][k + i] === (i + 1) + '강' && +s.values[r + 1][k + i] === +kst(d))));
-  ok('시작: 김밥의 모든 날짜 열이 새 수식이고 자기 열을 본다', [5, 6, 7, 8].every(k => [6, 7, 8].every(r => lunch.formulas[r][k] === shiftRefs(GOOD, 0, k - 7))) && lunch.formulas[0][5] === '=SUM(F7:F9)', JSON.stringify(lunch.formulas.slice(6).map(r => r.slice(5))));
+  ok('시작: 김밥의 모든 날짜 열이 새 수식이고 자기 열을 본다', [5, 6, 7, 8].every(k => [6, 7, 8].every(r => lunch.formulas[r][k] === shiftRefs(BYDATE, 0, k - 7))) && lunch.formulas[0][5] === '=SUM(F7:F9)', JSON.stringify(lunch.formulas.slice(6).map(r => r.slice(5))));
   ok('시작: 새 기수로 다시 백업할 수 있다', backup().cohort === 'DG-2027');
   start();
   ok('시작: 두 번 누르면 막는다', /이미 표식이 있습니다/.test(last()));
@@ -799,7 +803,7 @@ const all = (o) => Object.values(o).every(Boolean);
   Object.assign(db.values[3], { 2: 'YF1', 3: '새별1234', 5: '조장' });
   ctx.dgaStartCourse();
   const l = c.at('김밥');
-  ok('시작: 수업이 줄었으면 김밥 · 하차의 남는 옛 날짜를 지운다', db.values[0][0] === 'DG-2027' && l.values[5].slice(5).map(v => +v || '').join() === [+kst('2027-02-14'), +kst('2027-02-21'), ''].join() && c.at('하차').values[2][5] === '' && l.formulas[6][5] === shiftRefs(GOOD, 0, -2), last());
+  ok('시작: 수업이 줄었으면 김밥 · 하차의 남는 옛 날짜를 지운다', db.values[0][0] === 'DG-2027' && l.values[5].slice(5).map(v => +v || '').join() === [+kst('2027-02-14'), +kst('2027-02-21'), ''].join() && c.at('하차').values[2][5] === '' && l.formulas[6][5] === shiftRefs(BYDATE, 0, -2), last());
 }
 {
   const c = ready();

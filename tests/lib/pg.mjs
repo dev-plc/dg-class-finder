@@ -113,6 +113,12 @@ export function startTempPostgres({ port = 54329 } = {}) {
     create role authenticated nologin;
     create role service_role nologin bypassrls;
     grant usage on schema public to anon, authenticated, service_role;
+    -- Supabase 는 새 표 · 함수를 anon 에게까지 저절로 열어 주는 프로젝트가 많다. 가장 넓게 열어 둔 채로
+    -- 돌려야 SQL 이 권한 걷기(revoke … from anon)를 빠뜨린 것이 보인다. service_role 은 일부러 뺐다 —
+    -- 우리 프로젝트는 저절로 안 열리므로(2026-12-28 확인) 주는 것을 빠뜨리면 여기서도 막혀야 한다.
+    alter default privileges in schema public grant all on tables    to anon, authenticated;
+    alter default privileges in schema public grant all on functions to anon, authenticated;
+    alter default privileges in schema public grant all on sequences to anon, authenticated;
     create schema auth;
     grant usage on schema auth to anon, authenticated, service_role;
     create function auth.jwt() returns jsonb language sql stable as $f$

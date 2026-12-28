@@ -109,6 +109,17 @@ Authentication → Users 에서 **계정을 지우고 같은 메일로 다시 �
 SQL Editor 에서 **`supabase/dg_archive.sql`** 실행 — 시트의 탭을 줄 그대로 담는 표 둘. 관리자만 읽는다.
 `dg_admin.sql` 을 먼저 실행해 두어야 한다. 쓰는 차례는 `docs/NEW_COURSE.md`.
 
+## 4-4. 김밥 신청 받기 (v143~)
+
+1. SQL Editor 에서 **`supabase/dg_lunch_request.sql`** 실행 — 받는 때 · 기간 · 안내 메모 · 신청을 담는 표 넷과 함수.
+   결과 네 줄의 `anon_can_read` · `admin_can_read` 가 모두 `false` 여야 한다 (함수로만 나간다).
+   `dg_admin.sql` · `dg_lunch.sql` 을 먼저 실행해 두어야 한다
+2. **`supabase/dg_lookup.sql`** 을 **다시** 실행 — 조장에게 기간 · 메모 · 자기 조 신청을 실어 준다. 앱 v141 도 그대로 돈다
+3. 앱 v143 이 사이트에 나간 뒤 GAS v37 재배포 (`scripts/gas/README.md`)
+
+처음은 닫혀 있어 조장 화면은 그대로다. 규칙은 `docs/RULES.md` '김밥 신청 받기'.
+**계좌번호는 관리자 화면의 안내 메모에만 적는다** — 코드 · 문서 · 커밋에 적지 않는다.
+
 이 SQL 들은 `npm test` 의 `verify-db` 가 이 기계의 Postgres 로 실제로 돌려 본다.
 
 ## 5. 동기화 — dry-run 먼저

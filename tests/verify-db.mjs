@@ -9,12 +9,14 @@
 //   · 잠근 뒤 — anon 이 명단 표를 못 읽는다 · 조회 함수는 된다 · 관리자는 읽는다
 //   · 관리자 표시 SQL · 나이/교역자 잠금 (2단계 것도 여기서 처음으로 진짜 돌려 본다)
 //   · 실제 규모에서 조회가 얼마나 걸리는가
+//   · 김밥 신청 — 열리고 닫히는 날 · 조장과 관리자가 받는 것 · 저장 (화면 검증의 가짜 서버와 같은 답인가)
 //
 // Postgres 가 없는 곳에서는 건너뛴다 — 그때는 **건너뛰었다고 크게 말한다.**
 
 import { join } from 'node:path';
 import { ROOT, makeReporter } from './lib/harness.mjs';
 import { startTempPostgres } from './lib/pg.mjs';
+import { LunchError, lunchForTeam, lunchRpc, lunchWindow } from './lib/lunch-fake.mjs';
 
 const { ok, done } = makeReporter('DB (실제 Postgres)');
 
@@ -321,10 +323,21 @@ try {
                 select id, '2026-12-20', 'O' from dg_members where name = '이조원'
                 on conflict (member_id, session_date) do update set status = excluded.status;`,
                { ...svc, allowError: true }).ok);
-  ok('anon 은 아무 표에도 못 쓴다',
-     !db.sql(`update dg_members set lunch = 'X'`, { ...ANON, allowError: true }).ok
-     && !db.sql(`insert into dg_attendance (member_id, session_date, status)
-                 select id, '2026-12-27', 'O' from dg_members limit 1`, { ...ANON, allowError: true }).ok);
+  // 막는 것은 행 정책(RLS)이다. 그때 update · delete 는 **오류 없이 0줄**로 끝나므로, 거절됐는지가 아니라
+  // 자료가 그대로인지를 본다. (예전에는 '오류가 났는가' 로 봐서, Supabase 의 기본 권한이 있으면 헛돌았다)
+  const WRITABLE = db.sql(`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname like 'dg\\_%'`).rows;
+  const shape = () => WRITABLE.map(t => one(db.sql(`select count(*) || ':' || coalesce(md5(string_agg(x::text, '|' order by x::text)), '') from ${t} x`))).join();
+  const before = shape();
+  for (const as of [ANON, { role: 'authenticated', claims: { app_metadata: {} } }]) {
+    for (const t of WRITABLE) db.sql(`delete from ${t}`, { ...as, allowError: true });
+    db.sql(`update dg_members set lunch = 'Z'`, { ...as, allowError: true });
+    db.sql(`update dg_attendance set status = 'Z'`, { ...as, allowError: true });
+  }
+  ok('anon · 그냥 로그인한 사람은 아무 표도 못 고치고 못 지운다', WRITABLE.length >= 9 && shape() === before, WRITABLE.join());
+  ok('anon 은 아무 표에도 못 넣는다',
+     !db.sql(`insert into dg_members (cohort_id, name, phone) values ('DG-2026', '끼어든이', '0000')`, { ...ANON, allowError: true }).ok
+     && !db.sql(`insert into dg_lunch (member_id, session_date, applied) values (gen_random_uuid(), '2026-12-27', true)`, { ...ANON, allowError: true }).ok
+     && shape() === before);
 
   // 다시 실행해도 된다 (여러 번 붙여 넣어도 같은 결과).
   ok('세 파일 다 다시 실행해도 된다',
@@ -334,6 +347,162 @@ try {
   ok('다시 실행한 뒤에도 anon 은 못 읽는다 (잠금이 풀리지 않는다)',
      LOCKED.every(t => !read(t, ANON).ok));
   ok('다시 실행한 뒤에도 조회는 된다', lookup('이조원', '2222').found === true);
+
+  // ==========================================================================
+  // 김밥 신청 (dg_lunch_request.sql) — 열리고 닫히는 날 · 누가 무엇을 받는가 · 저장
+  // ==========================================================================
+  ok('김밥: SQL 을 돌리기 전에도 조장 조회는 된다 (신청 칸만 없다)',
+     lookup('김조장', '1111').team?.lunch_request === null);
+  db.sqlFile(S('dg_lunch_request.sql'));
+  ok('김밥: 오늘은 한국 날짜다',
+     one(db.sql(`select public.dg_lunch_today() = (now() + interval '9 hours')::timestamp::date
+                 from (select set_config('timezone', 'UTC', false)) z`)) === 't');
+  // 화면 검증이 쓰는 가짜 서버(lunch-fake.mjs)와 **날짜마다** 같은 답인지 견준다.
+  const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+  const setToday = (d) => db.sql(`create or replace function public.dg_lunch_today() returns date language sql stable as $f$ select '${d}'::date $f$`);
+  const lfx = { sessions: json(db.sql(`select json_agg(json_build_object('session_date', session_date, 'name', name) order by session_date)
+                                       from dg_sessions where cohort_id = 'DG-2026'`)), members: [], lunch: [] };
+  const rpcSql = (name, args) => {
+    const arg = Object.entries({ p_cohort: 'DG-2026', ...args }).map(([k, v]) => `${k} => ${v == null ? 'null'
+      : Array.isArray(v) ? `array[${v.map(lit).join(',')}]::date[]` : typeof v === 'number' ? v : lit(v)}`).join(', ');
+    return `select public.${name}(${arg})`;
+  };
+  const call = (name, args, as = ADMIN) => db.sql(rpcSql(name, args), { ...as, allowError: true });
+  // 같은 요청을 진짜와 가짜에 같이 보낸다. 답도, 거절하는 말도 같아야 한다.
+  const diffs = [];
+  let today = '2026-06-28';
+  const both = (name, args) => {
+    const real = call(name, args);
+    let fake;
+    try { fake = canon(lunchRpc(lfx, name, args, today)); } catch (e) { if (!(e instanceof LunchError)) throw e; fake = '거절: ' + e.message; }
+    const got = real.ok ? canon(json(real)) : '거절: ' + (/ERROR:\s+(.*)/.exec(real.err) || [])[1];
+    if (got !== fake) diffs.push(`${name} ${JSON.stringify(args)}\n   진짜 ${got.slice(0, 300)}\n   가짜 ${fake.slice(0, 300)}`);
+    return real.ok ? json(real) : null;
+  };
+  const sweep = (label) => {
+    const rows = json(db.sql(`select json_object_agg(d::date, public.dg_lunch_window_at('DG-2026', d::date))
+                              from generate_series('2026-03-20'::date, '2026-12-31'::date, interval '1 day') d`));
+    const bad = Object.keys(rows).filter(d => canon(rows[d]) !== canon(lunchWindow(lfx, d)));
+    if (bad.length) diffs.push(`${label}: ${bad.length}일 다름 — ${bad[0]} 진짜 ${canon(rows[bad[0]])} 가짜 ${canon(lunchWindow(lfx, bad[0]))}`);
+    return rows;
+  };
+  setToday(today);
+  const first = sweep('처음');
+  ok('김밥: 처음은 닫힘이다 (관리자가 켜기 전에는 어느 날에도 안 열린다)', Object.values(first).every(w => w.open === false && w.mode === 'closed'));
+
+  both('dg_lunch_set_mode', { p_mode: 'auto', p_month: '2026-07' });
+  const auto = sweep('자동');
+  ok('김밥: 자동 — 달 마지막 수업일에 열리고 첫 수업 전날 밤에 닫힌다',
+     !auto['2026-06-27'].open && auto['2026-06-28'].open && auto['2026-06-28'].month === '2026-07'
+     && auto['2026-07-04'].open && !auto['2026-07-05'].open && auto['2026-07-05'].month === '2026-08' && auto['2026-07-26'].open,
+     canon(auto['2026-06-28']));
+  ok('김밥: 자동이어도 기수의 첫 달은 저절로 안 열리고, 마지막 달 뒤에는 받을 달이 없다',
+     !auto['2026-03-28'].open && auto['2026-03-28'].month === '2026-03' && auto['2026-12-31'].month === null);
+
+  both('dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-12', '2026-07-05'], p_close: null });
+  both('dg_lunch_set_period', { p_month: '2026-08', p_dates: ['2026-08-16', '2026-08-23'], p_close: '2026-08-12' });
+  const cut = sweep('기간 줄임');
+  ok('김밥: 두 주만 받기 · 마감일 바꾸기가 그대로 나온다',
+     canon(cut['2026-06-28'].dates) === '["2026-07-05","2026-07-12"]' && cut['2026-06-28'].class_dates.length === 4
+     && cut['2026-08-12'].open && cut['2026-08-12'].month === '2026-08' && !cut['2026-08-13'].open);
+  both('dg_lunch_set_mode', { p_mode: 'open', p_month: '2026-09' });
+  const opened = sweep('지금 열기');
+  ok('김밥: 지금 열기 — 고른 달만 바로 열리고 마감이 지나면 닫힘으로 돌아간다',
+     opened['2026-06-28'].open && opened['2026-06-28'].month === '2026-09' && opened['2026-09-05'].open
+     && !opened['2026-09-06'].open && opened['2026-09-06'].mode === 'closed' && !opened['2026-09-27'].open);
+  for (const [name, args] of [
+    ['dg_lunch_set_mode', { p_mode: 'maybe', p_month: null }],
+    ['dg_lunch_set_mode', { p_mode: 'open', p_month: '2027-01' }],
+    ['dg_lunch_set_mode', { p_mode: 'open', p_month: '2026-05' }],
+    ['dg_lunch_set_period', { p_month: '2027-01', p_dates: ['2027-01-03'], p_close: null }],
+    ['dg_lunch_set_period', { p_month: '2026-07', p_dates: [], p_close: null }],
+    ['dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-06'], p_close: null }],
+    ['dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-05'], p_close: '2026-07-06' }],
+    ['dg_lunch_set_note', { p_id: null, p_body: '  \n ' }],
+    ['dg_lunch_set_note', { p_id: null, p_body: '가'.repeat(1001) }],
+    ['dg_lunch_set_note', { p_id: 999, p_body: '없는 메모' }],
+  ]) if (both(name, args) !== null) diffs.push(`${name} ${JSON.stringify(args).slice(0, 80)} 을 받아들였다`);
+  both('dg_lunch_set_note', { p_id: null, p_body: '계좌 안내\n둘째 줄  \n' });
+  both('dg_lunch_set_note', { p_id: null, p_body: "작은따옴표 ' 와 <b>" });
+  const notes = both('dg_lunch_set_note', { p_id: null, p_body: '지울 것' });
+  // 번호는 DB 가 매긴다 (거절된 시도가 번호를 먹을 수 있다) — 같은 번호였는지는 diffs 가 본다.
+  both('dg_lunch_set_note', { p_id: notes[2].id, p_body: null });
+  both('dg_lunch_set_note', { p_id: notes[1].id, p_body: '고친 것' });
+  both('dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-05', '2026-07-12', '2026-07-19', '2026-07-26'], p_close: null });
+  ok('김밥: 한 달 전체로 되돌리면 정해 둔 기간이 지워진다',
+     Number(one(db.sql(`select count(*) from dg_lunch_periods where month = '2026-07'`))) === 0);
+  both('dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-05', '2026-07-12'], p_close: null });
+  both('dg_lunch_set_mode', { p_mode: 'auto', p_month: null });
+  for (const m of [null, '2026-09', '2026-04', '엉뚱']) both('dg_lunch_admin', { p_month: m });
+
+  // --- 저장 (GAS 가 부르는 것) ---
+  const idOf = (n) => one(db.sql(`select id from dg_members where name = '${n}' and cohort_id = 'DG-2026'`));
+  const [chief, mate, other] = ['김조장', '이조원', '박다른'].map(idOf);
+  const lunchOf = (id) => json(db.sql(`select coalesce(json_agg(session_date order by session_date), '[]') from dg_lunch
+      where member_id = '${id}' and session_date between '2026-07-01' and '2026-08-31' and applied`)).join();
+  const apply = (people, admin = false, as = svc) => db.sql(
+    `select public.dg_lunch_apply('DG-2026', '2026-07', ${lit(JSON.stringify(people))}::jsonb, ${admin})`, { ...as, allowError: true });
+  db.sql(`delete from dg_lunch where member_id in ('${chief}', '${mate}');
+          insert into dg_lunch (cohort_id, member_id, session_date, applied) values
+            ('DG-2026', '${mate}', '2026-07-19', true), ('DG-2026', '${mate}', '2026-08-02', true)`);
+  const people = [{ name: '김조장', phone: '1111', dates: ['2026-07-12', '2026-07-05'] },
+                  { name: '이 조원', phone: '2222', dates: [] },
+                  { name: '없는이', phone: '0000', dates: ['2026-07-05'] },
+                  { name: '나간이', phone: '7777', dates: ['2026-07-05'] }];
+  const applied = json(apply(people));
+  ok('김밥: 저장하면 신청 줄과 김밥 표가 같이 바뀐다 · 명단에 없는 사람은 알려 준다',
+     applied.saved === 2 && applied.missing.join() === '없는이0000,나간이7777' && lunchOf(chief) === '2026-07-05,2026-07-12',
+     JSON.stringify(applied));
+  ok('김밥: 신청을 빼면 그 달만 빠지고 다른 달은 남는다', lunchOf(mate) === '2026-08-02', lunchOf(mate));
+  json(apply(people));
+  ok('김밥: 두 번 저장해도 줄이 늘지 않는다',
+     Number(one(db.sql('select count(*) from dg_lunch_requests'))) === 2 && lunchOf(chief) === '2026-07-05,2026-07-12');
+  const bad = apply([{ name: '이조원', phone: '2222', dates: ['2026-07-05'] }, { name: '김조장', phone: '1111', dates: ['2026-08-02'] }]);
+  ok('김밥: 그 달 수업일이 아닌 날짜가 섞이면 한 줄도 안 바뀐다', !bad.ok && lunchOf(mate) === '2026-08-02' && lunchOf(chief) === '2026-07-05,2026-07-12');
+  json(apply([{ name: '박다른', phone: '3333', dates: ['2026-07-05'] }], true));
+
+  // --- 누가 무엇을 받는가 ---
+  const lead = lookup('김조장', '1111').team?.lunch_request;
+  lfx.lunchReq.requests = [{ member_id: chief, month: '2026-07', dates: ['2026-07-05', '2026-07-12'] }, { member_id: mate, month: '2026-07', dates: [] }];
+  const sorted = (r) => canon({ ...r, saved: [...r.saved].sort((a, b) => (a.member_id < b.member_id ? -1 : 1)) });
+  ok('김밥: 조장은 기간 · 메모 · **자기 조** 신청을 받는다 (가짜 서버와 같은 꼴)',
+     !!lead && sorted(lead) === sorted(lunchForTeam(lfx, new Set([chief, mate]), today)) && !JSON.stringify(lead).includes(other),
+     JSON.stringify(lead));
+  const plain = lookup('이조원', '2222');
+  ok('김밥: 조장이 아닌 사람에게는 기간도 메모도 안 나간다', plain.team === null && !JSON.stringify(plain).includes('계좌'));
+  setToday('2026-07-05');
+  ok('김밥: 마감이 지나면 조장에게도 안 나간다', lookup('김조장', '1111').team.lunch_request === null
+     && !JSON.stringify(lookup('김조장', '1111')).includes('계좌'));
+  setToday(today);
+  const adm = json(call('dg_lunch_admin', { p_month: '2026-07' }));
+  ok('김밥: 관리자는 모든 조의 신청을 받고, 관리자가 넣은 것이 표시된다',
+     adm.requests.length === 3 && adm.requests.find(r => r.member_id === other).by_admin === true
+     && adm.requests.find(r => r.member_id === chief).by_admin === false && !Number.isNaN(Date.parse(adm.requests[0].saved_at)));
+  ok('김밥: 가짜 서버와 진짜 SQL 의 답이 날짜마다 · 요청마다 같다', diffs.length === 0, diffs.slice(0, 3).join('\n'));
+
+  // --- 권한 ---
+  const LUNCH_TABLES = ['dg_lunch_settings', 'dg_lunch_periods', 'dg_lunch_notes', 'dg_lunch_requests'];
+  ok('김밥: 표 넷은 anon 도 로그인한 사람도 관리자도 직접 못 읽는다',
+     [ANON, GUEST, ADMIN].every(as => LUNCH_TABLES.every(t => /permission denied/.test(db.sql(`select count(*) from ${t}`, { ...as, allowError: true }).err))));
+  const TRY = [['dg_lunch_admin', {}], ['dg_lunch_set_mode', { p_mode: 'closed' }],
+    ['dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-05'] }], ['dg_lunch_set_note', { p_body: '몰래' }]];
+  ok('김밥: 관리자 함수 넷은 anon · 표시 없는 로그인 · 스스로 적은 표시로는 안 된다',
+     [ANON, GUEST, SELF_MADE].every(as => TRY.every(([n, a]) => !call(n, a, as).ok))
+     && json(call('dg_lunch_admin', {})).mode === 'auto');
+  ok('김밥: 저장 · 창 · 조별 함수는 화면에서 못 부른다 (GAS 만)',
+     [ANON, GUEST, ADMIN].every(as => !apply(people, true, as).ok && !call('dg_lunch_window', {}, as).ok
+       && !db.sql(`select public.dg_lunch_for_team('DG-2026', 'Y1')`, { ...as, allowError: true }).ok)
+     && call('dg_lunch_window', {}, svc).ok);
+  // 함수 안에서도 다시 막지만, 부를 수 있는 것 자체가 이것뿐이어야 한다. 새 함수를 만들고 권한 걷기를 빠뜨리면 여기서 걸린다.
+  const callable = (role) => db.sql(`select p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'dg\\_%'
+    and p.prorettype <> 'trigger'::regtype and has_function_privilege('${role}', p.oid, 'execute') order by 1`).rows.join();
+  ok('로그인하지 않은 사람이 부를 수 있는 함수는 조회와 판정 둘뿐이다', callable('anon') === 'dg_is_admin,dg_is_tutor_role,dg_lookup', callable('anon'));
+  ok('로그인한 사람이 더 부를 수 있는 것은 관리자 함수뿐이다 (안에서 관리자인지 다시 본다)',
+     callable('authenticated') === 'dg_admin_member_extras,dg_is_admin,dg_is_tutor_role,dg_lookup,dg_lunch_admin,dg_lunch_set_mode,dg_lunch_set_note,dg_lunch_set_period', callable('authenticated'));
+  ok('김밥: 다시 실행해도 설정 · 메모 · 신청이 남는다',
+     db.sqlFile(S('dg_lunch_request.sql'), { allowError: true }).ok && db.sqlFile(S('dg_lookup.sql'), { allowError: true }).ok
+     && one(db.sql(`select (select mode from dg_lunch_settings) || (select count(*) from dg_lunch_notes) || (select count(*) from dg_lunch_requests)`)) === 'auto23');
 
   // ==========================================================================
   // 기수 마무리 백업 (dg_archive.sql) — 연락처 · 생년월일이 든다. 관리자만 읽는다.

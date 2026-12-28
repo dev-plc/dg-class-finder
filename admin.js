@@ -47,13 +47,14 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=142';
+} from './scripts/members-data.js?v=143';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=142';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=143';
 // 검색칸은 초성으로도 찾는다 ('ㅇㅎㅇ' → 이희옥 · 'ㄴ' → 남1조).
 // 조회 화면의 이름 찾기(findMember)도 이것을 쓴다 — 규칙을 한 곳에 둔다.
-import { matches as hangulMatches } from './scripts/hangul.js?v=142';
-import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=142';
+import { matches as hangulMatches } from './scripts/hangul.js?v=143';
+import { hasAdminSession, verifyAdmin, adminSignOut } from './scripts/admin-auth.js?v=143';
+import { openLunchTab, setupLunchTab } from './scripts/admin-lunch.js?v=143';
 
 // 관리자 화면은 표를 **관리자 토큰으로** 읽는다 (표는 관리자만 읽게 잠겨 있다 — v135).
 // 데이터를 부르기 전에 맨 먼저 정한다. 조회 화면은 이것을 부르지 않는다.
@@ -139,6 +140,9 @@ subscribe((event) => {
     // 마지막 동기화 줄도 새로 읽는다 — 방금 돈 것이 반영돼야 한다.
     renderLastSync();
 
+    // 김밥 신청도 열어 두었으면 새로 읽는다 (고치는 중이면 그쪽이 알아서 건너뛴다).
+    if (document.getElementById('lunchTab')?.classList.contains('active')) openLunchTab({ quiet: true });
+
     // 출석부 출력도 스냅숏이다. 시트에서 새로 가져왔으면 **주차 목록부터**
     // 다시 세우고 김밥·과제를 다시 읽는다 — 이번 주 회차가 새로 생겼을 수도,
     // 옛 체크가 그대로 남아 있을 수도 있다.
@@ -177,6 +181,8 @@ if (logoutBtn) {
     });
 }
 
+setupLunchTab(document.getElementById('lunchTab'), { compareTeamName });
+
 // 탭 전환
 tabBtns.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -193,6 +199,7 @@ tabBtns.forEach(btn => {
         // 출결·출석부 자료는 탭을 열 때 한 번만 받는다.
         if (tabName === 'attendance') loadAttendance();
         if (tabName === 'absence') openAbsenceTab();
+        if (tabName === 'lunch') openLunchTab();
         if (tabName === 'print') openPrintTab();
     });
 });

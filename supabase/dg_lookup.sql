@@ -88,6 +88,7 @@ declare
   v_hash    text;
   v_me      public.dg_members%rowtype;
   v_team    jsonb := null;
+  v_lunch   jsonb := null;
 begin
   -- 이름: 공백을 지우고 한글 조합 꼴을 맞춘다. 번호: 전각 숫자를 반각으로, 숫자만.
   v_name  := normalize(regexp_replace(coalesce(p_name, ''), '\s', '', 'g'), NFC);
@@ -149,6 +150,12 @@ begin
 
   -- 조원 명단 — 조장 · 서브튜터 · 관리자이고 조가 있을 때만. **자기 조만.**
   if public.dg_is_tutor_role(v_me.role) and coalesce(v_me.team, '') <> '' then
+    -- 김밥 신청 — 받는 동안에만 기간 · 안내 메모 · 자기 조가 넣은 것. 아니면 null.
+    -- 메모에 계좌번호가 든다. **조장이 아닌 사람에게 내보내지 않는다.**
+    -- dg_lunch_request.sql 을 아직 안 돌린 DB 에서도 조회는 돼야 한다.
+    if to_regprocedure('public.dg_lunch_for_team(text, text)') is not null then
+      v_lunch := public.dg_lunch_for_team(v_cohort, v_me.team);
+    end if;
     select jsonb_build_object(
       'members', coalesce((
         select jsonb_agg(jsonb_build_object(
@@ -178,7 +185,8 @@ begin
                order by h.member_id, h.lecture)
         from public.dg_homework h
         join public.dg_members t on t.id = h.member_id
-        where t.cohort_id = v_cohort and t.status = 'active' and t.team = v_me.team), '[]'::jsonb)
+        where t.cohort_id = v_cohort and t.status = 'active' and t.team = v_me.team), '[]'::jsonb),
+      'lunch_request', v_lunch
     ) into v_team;
   end if;
 

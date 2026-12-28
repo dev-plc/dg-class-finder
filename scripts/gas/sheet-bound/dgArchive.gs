@@ -4,6 +4,8 @@
 // 자세한 것은 scripts/gas/sheet-bound/README.md '출석부 보관'
 //
 // 출석부 보관 · 결석자 확인 (DG)
+//   dgArchive v8 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '새 기수 시작' 이 김밥 수식을 맞출 때 날짜로 적은
+//     신청('8/2만')도 읽게 한다. 앱(doGet.js v37)이 자유교제처럼 이름이 겹치는 주를 그렇게 적는다)
 //   dgArchive v7 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-28 · '새 기수 준비' 메뉴 추가: 보관용에 넣기 · 비우기 ·
 //     새 기수 시작). 비우기는 doGet.js v36 이 남긴 DB 백업 표시가 있어야 열린다
 //   dgArchive v6 — 출석부(DB) 시트에 붙은 프로젝트 (2026-12-27 · '4. 공유내용 복사' 추가)
@@ -35,7 +37,7 @@
 // ⚠️ onOpen 을 여기서 만들지 않는다. onOpen.gs 의 onOpen 안에서 dgaAddMenu(); 한 줄로 부른다.
 // 전역 이름은 전부 dga / DGA_ 로 시작한다 (같은 프로젝트의 다른 파일과 안 부딪히게).
 
-var DGA_VERSION = 7;
+var DGA_VERSION = 8;
 
 // ── 시트에 맞춰 고칠 곳 ─────────────────────────────────────────────
 var DGA_ROSTER_TAB  = '출석부(DB)';           // 지금 쓰는 출석부 탭 이름 (2026-12 확인)
@@ -1171,7 +1173,10 @@ function dgaCopyDates_(ss, name) {
 }
 
 // 김밥 탭: 날짜 열의 수식을 하나로 맞춘다. 1강~9강 열은 옛 수식('1차(시작일)' 을 보는 것)이라 신청이 0 으로 나왔다.
-// 본은 '3월' 과 '5강만' 을 다 읽는 가장 오른쪽 열이다.
+// 본은 '3월' 과 '5강만' 을 다 읽는 가장 오른쪽 열이다. 거기에 '8/2만'(날짜) 을 읽는 조건을 더해 모든 날짜 열에 깐다 —
+// 자유교제는 한 기수에 세 번 있어 이름으로는 어느 주인지 모른다 (v8).
+var DGA_LUNCH_ONLY = /현재_항목\s*=\s*(LEFT\(\s*항목\s*,\s*LEN\(\s*항목\s*\)\s*-\s*1\s*\))/;
+var DGA_LUNCH_BYDATE = /TEXT\(\s*현재_날짜\s*,\s*"m\/d"\s*\)/;
 function dgaLunchFormulas_(ss) {
   var h = dgaDateHead_(ss, DGA_LUNCH_TAB), sheet = h.sheet, head = h.head, last = head, src = null;
   var f = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).getFormulas();
@@ -1184,14 +1189,24 @@ function dgaLunchFormulas_(ss) {
     }
   }
   if (!src) throw new Error("'5강만' 을 읽는 수식이 있는 열을 찾지 못했습니다.");
+  var model = f[src.r][src.c], note = '';
+  if (!DGA_LUNCH_BYDATE.test(model)) {
+    if (DGA_LUNCH_ONLY.test(model)) {
+      model = model.replace(DGA_LUNCH_ONLY, 'OR(현재_항목 = $1, TEXT(현재_날짜, "m/d") = $1)');
+      sheet.getRange(src.r + 1, src.c + 1).setFormula(model);
+    } else note = "\n⚠️ 김밥 수식의 모양이 달라 '8/2만' 처럼 날짜로 적은 신청은 못 읽습니다.";
+  }
+  var byDate = DGA_LUNCH_BYDATE.test(model);
   var old = h.cols.filter(function (c) {
-    for (var r = head + 1; r <= last; r++) if (!good(f[r][c])) return true;
+    for (var r = head + 1; r <= last; r++) {
+      if (!good(f[r][c]) || (byDate && !DGA_LUNCH_BYDATE.test(f[r][c]))) return true;
+    }
     return false;
   });
   old.forEach(function (c) {
     sheet.getRange(src.r + 1, src.c + 1).copyTo(sheet.getRange(head + 2, c + 1, last - head, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
   });
-  return '김밥 탭: 날짜 ' + h.cols.length + '열 가운데 ' + old.length + '열의 수식을 ' + dgaCol_(src.c + 1) + '열과 같게 맞췄습니다.';
+  return '김밥 탭: 날짜 ' + h.cols.length + '열 가운데 ' + old.length + '열의 수식을 ' + dgaCol_(src.c + 1) + '열과 같게 맞췄습니다.' + note;
 }
 
 // ============================================================================

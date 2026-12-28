@@ -19,8 +19,8 @@
 // 고친 칸은 저장할 때 GAS 가 '본 값(seen)' 과 견주어 지킨다 (saveAttendance).
 
 // import 에 붙은 ?v= 는 캐시 무효화용이다. 이 파일들을 고치면 번호를 함께 올린다.
-import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=142';
-import { getAdminToken } from './admin-auth.js?v=142';
+import { sbSelect, sbRpc, getActiveCohortId, getCachedCohortId, setAuthTokenProvider } from './supabase-config.js?v=143';
+import { getAdminToken } from './admin-auth.js?v=143';
 
 export const MODULE_VERSION = 'dg members-data v2 (Supabase 조회·출석 읽기 + GAS 출석 쓰기)';
 
@@ -322,7 +322,9 @@ function applyLookupBundle(bundle, cred) {
       name: cred.name, phone: cred.phone, selfId: bundle.member.id,
       lunch: bundle.lunch || [],
       homework: bundle.homework || [],
-      team: bundle.team ? { lunch: bundle.team.lunch || [], homework: bundle.team.homework || [] } : null,
+      team: bundle.team ? { lunch: bundle.team.lunch || [], homework: bundle.team.homework || [],
+                            // 김밥 신청을 받는 동안에만 온다 (dg_lunch_request.sql). 아니면 null.
+                            lunchRequest: bundle.team.lunch_request || null } : null,
     },
   });
   // 보고 있던 회차가 있으면 그 회차 값으로 맞춘다 (없으면 ensureSession 이 정한다).
@@ -1443,6 +1445,145 @@ export async function saveAttendance(session, changes) {
     // v18 이전 GAS 처럼 이 값을 안 주면 undefined 다 (알리지 않는다).
     dbPushed: result.dbPushed,
   };
+}
+
+// ============================================================================
+// 김밥 신청 (v143) — supabase/dg_lunch_request.sql · GAS v37 action:'lunch'
+//
+// 원본은 시트의 DG신청 탭이다. 앱은 GAS 로 보내고, GAS 가 시트에 적은 뒤 DB 에 넣는다.
+// **받는 중인가 · 무슨 달 · 어느 주인가는 DB 함수 dg_lunch_window 하나가 정한다.**
+// ============================================================================
+
+/**
+ * 조장 화면 — 지금 받는 김밥 신청. 받는 중이 아니거나 조장이 아니면 null.
+ *
+ * 사람마다 dates 는 받을 날짜들이다. 아직 앱에 저장한 적이 없는 사람은 시트에서 온
+ * 신청(폼으로 미리 낸 것)으로 채운다 — 이미 낸 사람을 안 낸 것처럼 보여주지 않는다.
+ *
+ * @returns {{ month, dates, classDates, closeOn, notes: string[], entered: boolean,
+ *             people: Map(uuid → { saved: boolean, dates: string[], prev: boolean }) } | null}
+ */
+export function getLunchRequest() {
+  const team = state.lookup?.team;
+  const req = team?.lunchRequest;
+  if (!isPublic() || !req) return null;
+
+  const saved = new Map((req.saved || []).map(r => [r.member_id, r.dates || []]));
+  const applied = new Map();
+  for (const l of team.lunch) {
+    if (!applied.has(l.member_id)) applied.set(l.member_id, new Set());
+    applied.get(l.member_id).add(l.session_date);
+  }
+  // 지난달 = 이 달 앞에서 수업이 있었던 마지막 달. 한 번이라도 신청했으면 '지난달 신청' 이다.
+  const prevMonth = state.sessions.map(s => s.date.slice(0, 7)).filter(m => m < req.month).pop() || '';
+
+  const people = new Map();
+  for (const m of state.members) {
+    const have = applied.get(m._uuid) || new Set();
+    people.set(m._uuid, {
+      saved: saved.has(m._uuid),
+      dates: saved.get(m._uuid) || req.dates.filter(d => have.has(d)),
+      prev: !!prevMonth && [...have].some(d => d.startsWith(prevMonth)),
+    });
+  }
+  return {
+    month: req.month, dates: req.dates, classDates: req.class_dates, closeOn: req.close_on,
+    notes: req.notes || [], entered: saved.size > 0, people,
+  };
+}
+
+/**
+ * 김밥 신청 저장. 조장이면 자기 조만 · 받는 동안만, 관리자면 언제나 (GAS 가 확인한다).
+ *
+ * ⚠️ 목록을 `batch` 라는 이름으로 보내지 않는다. 옛 GAS(v36 까지)는 action:'lunch' 를 몰라
+ *    출석 저장으로 읽는다 — status 가 없으니 **빈 값**이 되고, 관리자 토큰이 있으면 그날
+ *    출석이 지워진다. `people` 이면 옛 GAS 는 '저장할 대상이 없습니다' 로 끝낸다.
+ *
+ * @param {string} month  'YYYY-MM'
+ * @param {Array<{ id, name, phone, dates: string[] }>} people  id 는 화면용(_uuid)
+ * @returns {Promise<{ saved: number, missing: string[] }>}
+ */
+export async function saveLunch(month, people) {
+  const token = await adminTokenOrNull();
+  const by = isPublic() && state.lookup
+    ? { name: state.lookup.name, phone: state.lookup.phone } : null;
+  // GAS 는 한 번에 100명까지 받는다 (DG_MAX_BATCH). 기간을 바꿔 전원을 맞출 때만 넘는다.
+  if (people.length > 100) {
+    const first = await saveLunch(month, people.slice(0, 100));
+    const rest = await saveLunch(month, people.slice(100));
+    return { saved: first.saved + rest.saved, missing: [...first.missing, ...rest.missing] };
+  }
+  const res = await fetch(GAS_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'lunch', month,
+      people: people.map(({ name, phone, dates }) => ({ name, phone, dates })),
+      ...(by ? { by } : {}), ...(token ? { token } : {}),
+    }),
+  });
+  const result = await res.json();
+  if (!result.success) {
+    const err = new Error(!(result.version >= 37)
+      ? '스크립트가 아직 옛 버전입니다. 관리자에게 알려 주세요 (doGet.js v37 재배포).'
+      : gasFailureMessage(result, '김밥 신청을 저장하지 못했습니다.'));
+    err.code = result.code || '';
+    throw err;
+  }
+
+  // 받아 둔 묶음도 맞춘다 — 다시 조회하기 전에 화면이 옛 값으로 돌아가지 않게.
+  const missing = new Set((result.missing || []).map(String));
+  const team = state.lookup?.team;
+  if (isPublic() && team?.lunchRequest?.month === month) {
+    const done = people.filter(p => !missing.has(`${p.name}${p.phone}`.replace(/[^a-zA-Z0-9가-힣]/g, '')));
+    const ids = new Set(done.map(p => p.id));
+    team.lunchRequest.saved = (team.lunchRequest.saved || []).filter(r => !ids.has(r.member_id))
+      .concat(done.map(p => ({ member_id: p.id, dates: p.dates })));
+    team.lunch = team.lunch.filter(l => !(ids.has(l.member_id) && l.session_date.startsWith(month)))
+      .concat(done.flatMap(p => p.dates.map(d => ({ member_id: p.id, session_date: d }))));
+  }
+  return { saved: result.saved || 0, missing: [...missing] };
+}
+
+/** 관리자 함수 하나를 부른다. 거절한 까닭을 화면에 보일 글로 바꾼다. */
+async function lunchRpc(name, args) {
+  const token = await adminTokenOrNull();
+  try {
+    return await sbRpc(name, { p_cohort: state.cohortId, ...args }, token);
+  } catch (err) {
+    console.log(`${name} 실패:`, err);
+    if (err.code === 'PGRST202') {
+      throw new Error('김밥 신청 표가 아직 없습니다 — supabase/dg_lunch_request.sql 을 실행했는지 확인하세요.');
+    }
+    if (!token || err.code === '42501' || err.code === 'PGRST301') {
+      throw new Error('관리자 로그인이 만료됐습니다. 다시 로그인해 주세요.');
+    }
+    // P0001 = 함수가 일부러 거절한 것(raise exception). 그 글을 그대로 보인다.
+    throw new Error(err.code === 'P0001' ? err.reason : '서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+  }
+}
+
+/** 관리자 화면 — 설정 · 달 목록 · 메모 · 그 달의 신청. month 를 안 주면 지금 받을 달. */
+export const getLunchAdmin = (month = null) => lunchRpc('dg_lunch_admin', { p_month: month });
+/** mode: 'auto' · 'open' · 'closed'. open 이면 어느 달을 여는지(month)도. */
+export const setLunchMode = (mode, month) => lunchRpc('dg_lunch_set_mode', { p_mode: mode, p_month: month });
+/** 달의 기간. closeOn 이 null 이면 '첫 수업 전날' 로 저절로 정해진다. */
+export const saveLunchPeriod = (month, dates, closeOn) =>
+  lunchRpc('dg_lunch_set_period', { p_month: month, p_dates: dates, p_close: closeOn });
+/** 안내 메모. id 가 null 이면 새로, body 가 null 이면 지운다. */
+export const saveLunchNote = (id, body) => lunchRpc('dg_lunch_set_note', { p_id: id, p_body: body });
+
+/** 시트에서 온 김밥 신청(dg_lunch) — 그 날짜들만. Map(uuid → 날짜 배열) */
+export async function getSheetLunch(dates) {
+  const out = new Map();
+  if (!dates.length) return out;
+  const rows = await sbSelect(`dg_lunch?select=member_id,session_date&cohort_id=eq.${encodeURIComponent(state.cohortId)}`
+    + `&session_date=in.(${dates.join(',')})&applied=is.true&order=member_id,session_date`);
+  for (const r of rows) {
+    if (!out.has(r.member_id)) out.set(r.member_id, []);
+    out.get(r.member_id).push(r.session_date);
+  }
+  return out;
 }
 
 /**

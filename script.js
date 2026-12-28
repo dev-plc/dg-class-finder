@@ -8,6 +8,7 @@ import {
     getCurrentMember,
     getTeamMembers,
     getLocationImage,
+    getLunchRequest,
     getTeamLink,
     getSessions,
     getMyAttendance,
@@ -28,13 +29,15 @@ import {
     isPresent,
     loadAttendanceForSession,
     saveAttendance,
+    saveLunch,
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=142';
+} from './scripts/members-data.js?v=143';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=142';
-import { adminSignIn } from './scripts/admin-auth.js?v=142';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=143';
+import { adminSignIn } from './scripts/admin-auth.js?v=143';
+import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=143';
 
 // 1-1. 내 정보 기억
 //
@@ -918,7 +921,8 @@ function renderTeamSummary(members) {
         + stat('absent', absent, '❌ 결석')
         + stat('blank', blank, '⬜ 미입력')
         + stat('special', other, '📌 그 외')
-        + stat('lunch', kimbap, '🍙 김밥');
+        // 신청을 받는 동안에는 '다음 달 신청' 과 헷갈리지 않게 이번 주 것이라고 적는다.
+        + stat('lunch', kimbap, getLunchRequest() ? '🍙 이번 주' : '🍙 김밥');
 }
 
 // 같은 조 · 같은 회차를 다시 그릴 때 **아직 저장하지 않은 체크**를 건진다.
@@ -970,7 +974,12 @@ function renderTeamMembers(members, teamName, role) {
     // 그러다 옆줄에 체크한다 (members-data.js compareMemberOrder 주석).
     const sortedMembers = [...members].sort(compareLeadFirst);
 
-    listElement.innerHTML = sortedMembers.map((m) => {
+    // 김밥 신청을 받는 동안에는 줄마다 출석 옆에 신청 칸을 둔다. 아니면 예전 그대로.
+    const lunch = currentLunch(teamName);
+    renderLunchNote(lunch);
+    listElement.classList.toggle('with-lunch', !!lunch);
+
+    listElement.innerHTML = (lunch ? lunchHeadHtml(lunch, session) : '') + sortedMembers.map((m) => {
         const lunchIcon = (m.lunch && m.lunch.toUpperCase() === 'O') ? '<span style="margin-left:4px;" title="김밥 대상자">🍙</span>' : '';
         // 받아 오기 전에는 값을 그리지 않는다 — 캐시에 남은 옛 값이 맞는 줄 안다.
         const status = locked ? '' : String(m.attendance || '').trim();
@@ -993,6 +1002,8 @@ function renderTeamMembers(members, teamName, role) {
                     data-initial="${initial ? '1' : '0'}">`
             : `<span class="attendance-badge" title="시트에 적힌 표기입니다. 바꾸려면 시트에서 고치세요.">${escapeHtml(status)}</span>`;
 
+        if (lunch) return lunchRowHtml(lunch, m, control);
+
         return `
             <div class="team-member-item">
                 <div style="display: flex; align-items: center; gap: 10px;">
@@ -1009,6 +1020,181 @@ function renderTeamMembers(members, teamName, role) {
     }).join('');
 
     setupSaveBar();
+}
+
+// ============================================================================
+// 김밥 신청 (v143) — 받는 동안에만 출석 옆에 붙는다
+//
+// 무엇을 · 언제까지 받는가는 서버가 준다 (getLunchRequest). 여기서 정하지 않는다.
+//
+// 출석과 **저장 버튼은 하나, 보내는 것은 따로** 다. 김밥만 누르면 출석은 안 나가고,
+// 출석만 고치면 김밥은 안 나간다. 김밥을 누르다가 결석이 찍히는 일이 없어야 하고,
+// 출석만 저장한 조가 '김밥 0명으로 입력함' 이 돼서도 안 된다.
+// ============================================================================
+
+// 아직 저장하지 않은 선택. 다시 그려도 · 회차를 바꿔도 남는다. 조나 달이 바뀌면 버린다.
+//   picks  사람(uuid) → 신청했는가. 저장된 것과 **다른 사람만** 담는다
+//   whole  '지난달과 같게' · '신청 없음' 을 눌렀다 — 바뀐 사람이 없어도 저장할 것이 있다
+//          (한 명도 안 하는 조가 '입력했다' 고 남길 길이다)
+const lunchDraft = { key: '', picks: new Map(), whole: false };
+
+function currentLunch(teamName) {
+    const req = getLunchRequest();
+    if (!req) return null;
+    const key = `${teamName}|${req.month}`;
+    if (lunchDraft.key !== key) Object.assign(lunchDraft, { key, picks: new Map(), whole: false });
+    return req;
+}
+
+const lunchSaved = (req, uuid) => (req.people.get(uuid)?.dates.length || 0) > 0;
+const lunchOn = (req, uuid) => lunchDraft.picks.get(uuid) ?? lunchSaved(req, uuid);
+
+function setLunch(req, uuid, on) {
+    if (on === lunchSaved(req, uuid)) lunchDraft.picks.delete(uuid);
+    else lunchDraft.picks.set(uuid, on);
+}
+
+/** 저장할 김밥이 있는가 */
+function lunchDirty() {
+    const req = shownLunch();
+    return !!req && (lunchDraft.picks.size > 0 || (lunchDraft.whole && !req.entered));
+}
+
+/** 지금 명단에 그려 둔 김밥 신청. 없으면 null */
+function shownLunch() {
+    return document.getElementById('teamMemberList')?.classList.contains('with-lunch')
+        ? getLunchRequest() : null;
+}
+
+// 그 사람이 받을 날짜. 누른 사람은 정해진 기간 전체 또는 없음, 안 누른 사람은 저장돼 있는 그대로.
+function lunchDates(req, uuid) {
+    if (lunchDraft.picks.has(uuid)) return lunchDraft.picks.get(uuid) ? req.dates : [];
+    return req.people.get(uuid)?.dates || [];
+}
+
+function lunchBtnText(req, uuid) {
+    const dates = lunchDates(req, uuid);
+    if (!dates.length) return '신청';
+    // 관리자가 이 사람만 다른 주로 고쳐 두었으면 그렇다고 보인다.
+    return req.dates.every(d => dates.includes(d)) ? '🍙 신청함' : `🍙 ${dates.length}주만`;
+}
+
+function renderLunchNote(req) {
+    const box = document.getElementById('lunchNote');
+    if (!box) return;
+    box.hidden = !req;
+    if (!req) { box.innerHTML = ''; return; }
+
+    const month = monthText(req.month);
+    const anyPrev = [...req.people.values()].some(p => p.prev);
+    box.innerHTML = `
+        <div class="lr-top">
+            <b>🍙 ${month} 김밥 신청을 받습니다</b>
+            <span class="lr-when">${escapeHtml(periodText(req.month, req.dates, req.classDates))}</span>
+            <span>${dayText(req.closeOn)} 밤까지 고칠 수 있습니다</span>
+        </div>
+        <div class="lr-acts">
+            ${anyPrev ? '<button type="button" class="lr-act" data-lunch-all="prev">지난달과 같게</button>' : ''}
+            <button type="button" class="lr-act" data-lunch-all="none">신청 없음</button>
+        </div>
+        ${req.notes.map((n, i) => `
+        <div class="lr-memo">
+            <p>${escapeHtml(n)}</p>
+            <button type="button" class="lr-act" data-lunch-copy="${i}">복사</button>
+        </div>`).join('')}`;
+}
+
+function lunchHeadHtml(req, session) {
+    const full = isFullMonth(req.dates, req.classDates);
+    return `
+        <div class="lr-row lr-head">
+            <div class="lr-l">✅ ${session ? mdText(session) : ''} 출석</div>
+            <div class="lr-r"><span>🍙 ${monthText(req.month)} 김밥</span><small>${full ? '한 달' : `${req.dates.length}주만`}</small></div>
+        </div>`;
+}
+
+function lunchRowHtml(req, m, control) {
+    const role = String(m.role || '').trim();
+    const tag = role && role !== '조원' ? `<span class="member-role-tag">${escapeHtml(role)}</span>` : '';
+    // 배지(◎ · 돌봄)만 있는 줄은 누를 체크박스가 없으므로 label 로 묶지 않는다.
+    const el = control.startsWith('<input') ? 'label' : 'div';
+    return `
+        <div class="lr-row">
+            <${el} class="lr-l">
+                ${control}
+                <span class="lr-name">
+                    <span class="member-name">${escapeHtml(m.name)}(${escapeHtml(m.phone)})</span>${tag}
+                    ${req.people.get(m._uuid)?.prev ? '<span class="lr-prev">🍙 지난달 신청</span>' : ''}
+                </span>
+            </${el}>
+            <div class="lr-r">
+                <button type="button" class="lr-btn" data-lunch-id="${escapeAttr(m._uuid)}"
+                    aria-pressed="${lunchOn(req, m._uuid)}"
+                    aria-label="${escapeAttr(m.name)} ${monthText(req.month)} 김밥 신청">${lunchBtnText(req, m._uuid)}</button>
+            </div>
+        </div>`;
+}
+
+function refreshLunchLabels(req) {
+    for (const b of document.querySelectorAll('#teamMemberList .lr-btn')) {
+        b.setAttribute('aria-pressed', lunchOn(req, b.dataset.lunchId));
+        b.textContent = lunchBtnText(req, b.dataset.lunchId);
+    }
+}
+function refreshLunchButtons(req) {
+    refreshLunchLabels(req);
+    refreshSaveBar();
+}
+
+function onLunchClick(e) {
+    const req = shownLunch();
+    if (!req) return;
+
+    // 저장 중에 누른 것은 보낸 것과 어긋난다. 복사 버튼만 받는다.
+    if (teamAttSaving && !e.target.closest('[data-lunch-copy]')) return;
+
+    const one = e.target.closest('[data-lunch-id]');
+    if (one) {
+        setLunch(req, one.dataset.lunchId, !lunchOn(req, one.dataset.lunchId));
+        refreshLunchButtons(req);
+        return;
+    }
+    const all = e.target.closest('[data-lunch-all]');
+    if (all) {
+        for (const [uuid, p] of req.people) setLunch(req, uuid, all.dataset.lunchAll === 'prev' && p.prev);
+        lunchDraft.whole = true;
+        refreshLunchButtons(req);
+        return;
+    }
+    const copy = e.target.closest('[data-lunch-copy]');
+    if (copy) {
+        copyText(req.notes[Number(copy.dataset.lunchCopy)]).then((ok) => {
+            copy.textContent = ok ? '복사됨' : '복사 안 됨';
+            setTimeout(() => { copy.textContent = '복사'; }, 1500);
+        });
+    }
+}
+
+/** 김밥 신청을 보낸다. 됐으면 true. 안 됐으면 까닭을 알리고 false (고른 것은 그대로 남는다). */
+async function saveLunchChanges(req) {
+    // **누르지 않은 사람은 보내지 않는다** — 관리자가 한 사람만 다른 주로 고쳐 둔 것이 덮인다.
+    // 아직 한 번도 저장한 적이 없는 사람은 함께 보내 '입력했다' 고 남긴다.
+    const people = getTeamMembers(shownMember.team)
+        .filter(m => lunchDraft.picks.has(m._uuid) || !req.people.get(m._uuid)?.saved)
+        .map(m => ({ id: m._uuid, name: m.name, phone: m.phone, dates: lunchDates(req, m._uuid) }));
+    try {
+        const { missing } = await saveLunch(req.month, people);
+        lunchDraft.picks.clear();      // 보내는 동안에는 못 누르게 막아 둔다 (onLunchClick)
+        lunchDraft.whole = false;
+        if (missing.length) alert(`김밥 신청 — 시트 명단에 없어 저장하지 못했습니다: ${missing.join(', ')}`);
+        return true;
+    } catch (error) {
+        console.log('김밥 신청 저장 실패:', error);
+        alert('김밥 신청을 저장하지 못했습니다: ' + error.message);
+        // 그새 마감됐거나 기간이 바뀌었다 — 새로 받아 화면을 맞춘다.
+        if (error.code === 'lunch-closed') refreshLookup().then(rerenderShown).catch(() => {});
+        return false;
+    }
 }
 
 function escapeHtml(v) {
@@ -1059,11 +1245,27 @@ function refreshSaveBar() {
     const checks = attendanceChecks();
     const present = checks.filter(cb => cb.checked).length;
     const changes = changedChecks().length;
+    const lunch = shownLunch();
 
     // 저장은 명단 전체를 O/X 로 쓴다. 버튼의 수도 **실제로 쓰는 수**여야 한다 —
     // '변경 1건' 이라 적고 12명을 쓰면 나중에 결석이 왜 늘었는지 알 수 없다.
     info.textContent = `출석 ${present} · 결석 ${checks.length - present}`
         + (changes ? ` · 변경 ${changes}건` : '');
+    if (lunch) {
+        // 둘을 한 버튼으로 저장하므로 **무엇이 저장되는지**를 줄마다 적는다.
+        const people = getTeamMembers(shownMember.team);
+        const on = people.filter(m => lunchOn(lunch, m._uuid)).length;
+        const weeks = isFullMonth(lunch.dates, lunch.classDates) ? '' : ` (${lunch.dates.length}주)`;
+        const line = document.createElement('em');
+        line.textContent = `🍙 ${monthText(lunch.month)} 김밥 ${on}명${weeks}`
+            + (lunchDirty() ? ' · 저장 전' : lunch.entered ? ' · 저장됨' : ' · 아직 입력 전');
+        info.append(document.createElement('br'), line);
+        const some = changes > 0 || lunchDirty();
+        btn.disabled = !some;
+        btn.textContent = some ? '저장하기' : '변경 사항 없음';
+        bar.classList.toggle('has-changes', some);
+        return;
+    }
     btn.disabled = changes === 0;
     btn.textContent = changes === 0 ? '변경 사항 없음' : `저장하기 (${checks.length}명)`;
     bar.classList.toggle('has-changes', changes > 0);
@@ -1077,21 +1279,69 @@ function setupSaveBar() {
     refreshSaveBar();
 }
 
+// 저장 뒤 '✅ 저장됨' 을 잠깐 보였다가 저장 줄을 되돌린다. 출석과 김밥을 이어 저장할 때
+// 앞의 것이 뒤의 문구를 지우지 않게 하나만 걸어 둔다.
+let saveBarTimer = 0;
+function settleSaveBar(ms) {
+    clearTimeout(saveBarTimer);
+    saveBarTimer = setTimeout(refreshSaveBar, ms);
+}
+
+/**
+ * 저장 버튼 — 바뀐 것만 보낸다. 출석이 먼저, 김밥이 다음 (GAS 가 한 번에 하나씩 쓴다).
+ * 한쪽이 안 돼도 다른 쪽은 저장하고, 무엇이 안 됐는지 말한다.
+ */
+async function saveTeamChanges() {
+    if (teamAttSaving) return;
+    const req = lunchDirty() ? shownLunch() : null;
+    const hasAtt = changedChecks().length > 0;
+    if (!req) return saveAttendanceChanges();
+
+    let att = 'none';
+    if (hasAtt) {
+        att = await saveAttendanceChanges();
+        if (att === 'cancelled') return;      // '지난 회차' 확인에서 멈췄다 — 김밥도 보내지 않는다
+        if (!shownMember || !lunchDirty()) return;
+    }
+
+    const btn = document.getElementById('saveAttendanceBtn');
+    const info = document.getElementById('attendanceSaveInfo');
+    clearTimeout(saveBarTimer);
+    teamAttSaving = true;
+    if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
+    const saved = await saveLunchChanges(req);
+    teamAttSaving = false;
+
+    const now = getLunchRequest();
+    if (saved && now && shownLunch()) {
+        const n = [...now.people.values()].filter(p => p.dates.length).length;
+        if (info) {
+            info.textContent = (att === 'saved' ? '✅ 출석 저장됨 · ' : att === 'failed' ? '⚠️ 출석은 저장 안 됨 · ' : '')
+                + `✅ ${monthText(now.month)} 김밥 ${n}명 저장 완료`;
+        }
+        if (btn) btn.textContent = '✅ 저장됨';
+        refreshLunchLabels(now);
+        settleSaveBar(att === 'failed' ? 6000 : 2500);
+    } else {
+        refreshSaveBar();
+    }
+}
+
 async function saveAttendanceChanges() {
     const btn = document.getElementById('saveAttendanceBtn');
     const info = document.getElementById('attendanceSaveInfo');
     const session = getSession();
 
     const changed = changedChecks();
-    if (!changed.length || !btn || teamAttSaving) return;
+    if (!changed.length || !btn || teamAttSaving) return 'none';
 
     // 버튼이 막혀 있어야 여기 못 오지만, 받아 온 값이 없는 명단으로는 절대 쓰지 않는다 —
     // 빈 명단을 그대로 저장하면 전원이 X 로 나간다.
-    if (teamAtt.state !== 'ready' || teamAtt.session !== session) return;
+    if (teamAtt.state !== 'ready' || teamAtt.session !== session) return 'none';
 
     if (!session) {
         alert('회차를 알 수 없어 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');
-        return;
+        return 'failed';
     }
 
     // 체크한 사람은 O, 체크 안 한 사람은 X 로 보낸다.
@@ -1127,10 +1377,11 @@ async function saveAttendanceChanges() {
         && !confirm(`${session} 은 지난 회차입니다.\n\n`
                   + `지금 명단을 기준으로 체크하지 않은 ${willAbsent}명이 결석으로 저장됩니다.\n`
                   + `그때 명단에 없던 사람도 함께 저장됩니다.\n\n계속할까요?`)) {
-        return;
+        return 'cancelled';
     }
 
     const prevText = btn.textContent;
+    clearTimeout(saveBarTimer);
     teamAttSaving = true;
     btn.disabled = true;
     btn.textContent = '저장 중…';
@@ -1182,13 +1433,15 @@ async function saveAttendanceChanges() {
             + (dbPushed === false ? ' · 시트에 저장됨 · 앱 반영은 10분 안에' : '');
         if (notes.length) alert(notes.join('\n'));
 
-        setTimeout(refreshSaveBar, dbPushed === false ? 6000 : 2500);
+        settleSaveBar(dbPushed === false ? 6000 : 2500);
+        return 'saved';
     } catch (error) {
         teamAttSaving = false;
         console.log('출결 저장 실패:', error);
         alert('출결 저장에 실패했습니다: ' + error.message);
         btn.textContent = prevText;
         btn.disabled = false;
+        return 'failed';
     }
 }
 
@@ -1409,7 +1662,11 @@ function initEventListeners() {
 
     // 출결 일괄 저장
     const saveBtn = document.getElementById('saveAttendanceBtn');
-    if (saveBtn) saveBtn.addEventListener('click', saveAttendanceChanges);
+    if (saveBtn) saveBtn.addEventListener('click', saveTeamChanges);
+
+    // 김밥 신청 — 안내 띠의 버튼과 줄마다의 신청 버튼. 명단은 다시 그려지므로 바깥에서 받는다.
+    document.getElementById('teamMemberList')?.addEventListener('click', onLunchClick);
+    document.getElementById('lunchNote')?.addEventListener('click', onLunchClick);
 
     // 지난 과제 펼치기·접기
     const hwMore = document.getElementById('myHomeworkMoreBtn');

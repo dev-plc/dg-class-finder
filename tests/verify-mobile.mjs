@@ -1,7 +1,7 @@
 // 관리자 화면 모바일 레이아웃 검증.
 // 좁은 폭에서 글자가 세로로 쪼개지거나 상자를 넘치지 않는지 본다.
 
-import { serveRepo, launch, makeReporter, SHOT, asAdmin } from './lib/harness.mjs';
+import { serveRepo, launch, makeReporter, SHOT, asAdmin, routeLunchAdmin } from './lib/harness.mjs';
 
 const PORT = 8097;
 const server = await serveRepo(PORT);
@@ -41,6 +41,10 @@ await page.route('**/script.google.com/**', route =>
   route.fulfill({ status: 200, contentType: 'application/json', body: '{"success":true}' }));
 
 await asAdmin(page, { members: MEMBERS });
+// 김밥 신청 — 8월분을 지금 받는 중 (수업이 하루뿐이라 저절로는 안 열린다)
+await routeLunchAdmin(page, { members: MEMBERS, sessions: SESSIONS, lunch: [], lunchReq: { mode: 'open', openMonth: '2026-08', periods: {},
+  notes: [{ id: 1, body: '계좌 안내 — ○○은행 000-0000-0000 (예금주 예시) 로 보내고 조와 이름을 적어 주세요' }],
+  requests: MEMBERS.slice(0, 60).map(m => ({ member_id: m.id, month: '2026-08', dates: ['2026-08-16'], saved_at: '2026-08-10T01:00:00Z', by_admin: false })) } }, { today: '2026-08-12' });
 await page.goto(`http://localhost:${PORT}/admin.html`, { waitUntil: 'load' });
 await page.waitForFunction(() => document.querySelectorAll('.team-card').length > 0,
                            null, { timeout: 20000 });
@@ -250,6 +254,22 @@ ok('저장 버튼 글자가 세로로 쪼개지지 않는다', saveBtn.h <= save
    `${saveBtn.w}×${saveBtn.h} (한 줄 ${Math.round(saveBtn.line)}px)`);
 
 await page.screenshot({ path: `${SHOT}/dg-mobile-att.png` });
+
+// --- 김밥 신청 탭 -------------------------------------------------------------
+await page.setViewportSize({ width: 375, height: 812 });
+await page.click('.tab-btn[data-tab="lunch"]');
+await page.waitForSelector('.lq-card');
+await page.click('[data-k="fix-Y12"]');
+await page.click('[data-k="note-edit-1"]');
+const lunchLook = await page.evaluate(() => ({
+  over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  small: [...document.querySelectorAll('.lq-card button')].filter(b => b.offsetHeight < 34).map(b => `${b.textContent} ${b.offsetHeight}`),
+  split: [...document.querySelectorAll('.lq-card button')].filter(b => b.offsetHeight > b.offsetWidth * 1.6).map(b => b.textContent),
+  cut: [...document.querySelectorAll('.lq-card > *, .lq-memo, .lq-nums')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length,
+}));
+ok('김밥 신청 탭: 375px 에서 옆으로 밀리지 않는다', lunchLook.over <= 1 && !lunchLook.cut, JSON.stringify(lunchLook));
+ok('김밥 신청 탭: 단추가 손가락에 맞고 글자가 세로로 쪼개지지 않는다', !lunchLook.small.length && !lunchLook.split.length, JSON.stringify(lunchLook));
+await page.screenshot({ path: `${SHOT}/dg-mobile-lunch.png` });
 
 await browser.close();
 server.close();

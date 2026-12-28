@@ -8,6 +8,7 @@ import { readFileSync, existsSync, statSync, mkdirSync, readdirSync } from 'node
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { LunchError, lunchForTeam, lunchRpc } from './lunch-fake.mjs';
 
 /** 저장소 뿌리 (tests/lib/harness.mjs 에서 두 단계 위) */
 export const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -241,8 +242,10 @@ export const isTutorRole = (role) => /조장|서브튜터|관리자/.test(String
  *   homework    dg_homework 행 (member_id · lecture · kind · content · submitted_at)
  *   teamLinks   dg_team_links 행 (team · chat_url)
  *   locations   dg_locations 행 (location · image_url · detail_url)
+ *   lunchReq    김밥 신청 설정 · 메모 · 신청 (lunch-fake.mjs). 없으면 닫힌 상태
+ * @param {string} [today]  한국 날짜 — 김밥 신청을 받는 중인지 가린다
  */
-export function lookupBundle(fx, name, phone) {
+export function lookupBundle(fx, name, phone, today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10)) {
   const n = normName(name);
   const p = normPhone(phone);
   if (!n || p.length !== 4) return { found: false };
@@ -274,6 +277,8 @@ export function lookupBundle(fx, name, phone) {
       // 조원의 과제는 몇 강 · 종류만 — 내용은 조장에게도 안 준다.
       homework: hw.filter(r => ids.has(r.member_id))
         .map(r => ({ member_id: r.member_id, lecture: r.lecture ?? '', kind: r.kind ?? '' })),
+      // 김밥 신청 — 받는 동안에만. 아니면 null.
+      lunch_request: lunchForTeam(fx, ids, today),
     };
   }
 
@@ -315,6 +320,7 @@ export const PUBLIC_TABLES = new Set(['dg_sessions', 'dg_locations', 'dg_sync_lo
  *   delayMs   dg_lookup 을 늦게 준다 (number 또는 () => number)
  *   fail      dg_lookup 을 500 으로 (boolean 또는 () => boolean)
  *   limited   dg_lookup 이 '틀린 시도가 너무 많다' 로 (같은 꼴)
+ *   today     오늘 (김밥 신청 — string 또는 () => string)
  * @returns {{ lookups: Array<{name, phone}>, privateReads: string[] }}
  */
 export async function routePublicSupabase(page, fx, opts = {}) {
@@ -335,7 +341,7 @@ export async function routePublicSupabase(page, fx, opts = {}) {
       if (delay) await new Promise(r => setTimeout(r, delay));
       if (val(opts.fail)) return json(route, 500, { message: 'boom' });
       if (val(opts.limited)) return json(route, 200, { found: false, limited: true });
-      return json(route, 200, lookupBundle(data(), args.p_name, args.p_phone));
+      return json(route, 200, lookupBundle(data(), args.p_name, args.p_phone, val(opts.today)));
     }
     if (PUBLIC_TABLES.has(name)) {
       const d = data();
@@ -349,4 +355,32 @@ export async function routePublicSupabase(page, fx, opts = {}) {
     return json(route, 401, { code: '42501', message: `permission denied for table ${name}` });
   });
   return log;
+}
+
+/**
+ * 관리자 화면의 김밥 신청 함수(dg_lunch_*)를 가짜로 건다. asAdmin 처럼 **표 가짜 뒤에** 부른다.
+ * 관리자 토큰이 아니면 진짜처럼 거절한다.
+ *
+ * @returns {Array<{ name, args }>} 받은 요청
+ */
+export async function routeLunchAdmin(page, fx, { today, fail = () => null } = {}) {
+  const calls = [];
+  await page.route('**/rest/v1/rpc/dg_lunch_*', (route) => {
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    const args = JSON.parse(route.request().postData() || '{}');
+    calls.push({ name, args });
+    const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (route.request().headers().authorization !== `Bearer ${ADMIN_TOKEN}`) {
+      return json(401, { code: '42501', message: 'permission denied' });
+    }
+    const broken = fail(name);
+    if (broken) return json(broken.status, broken.body);
+    try {
+      return json(200, lunchRpc(fx, name, args, typeof today === 'function' ? today() : today));
+    } catch (err) {
+      if (err instanceof LunchError) return json(400, { code: 'P0001', message: err.message });
+      throw err;
+    }
+  });
+  return calls;
 }

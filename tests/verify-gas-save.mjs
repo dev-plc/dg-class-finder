@@ -1,4 +1,4 @@
-// GAS 저장 검증 — 시트를 먼저 고친 칸을 덮지 않는다 (v32 · seen).
+// GAS 저장 검증 — 시트를 먼저 고친 칸을 덮지 않는다 (v32 · seen) · 조장 확인(v35) · 김밥 신청(v37).
 //
 // 앱은 출결을 DB 에서 읽는데 DB 는 시트보다 최대 10분 뒤처진다 (10분 트리거).
 // 그 사이 시트에 손으로 넣은 O 를 앱은 빈칸으로 보여주고, 조장이 그대로 저장하면
@@ -46,6 +46,7 @@ const UrlFetchApp = {
       const hit = TOKENS[token] || { status: 401, user: { message: 'invalid JWT' } };
       return { getResponseCode: () => hit.status, getContentText: () => JSON.stringify(hit.user) };
     }
+    if (/\/rpc\/dg_lunch_/.test(url)) return lunchDb(url.split('/rpc/')[1], JSON.parse(opts.payload), opts.headers.apikey);
     // 그 밖(DB 밀어넣기 등)은 이 검증의 관심사가 아니다.
     return { getResponseCode: () => 500, getContentText: () => '{}' };
   },
@@ -92,8 +93,11 @@ function resetSheet() {
     ['정서브8888', '정서브', 'Y2', '서브튜터', 'O', ''],
   ];
 }
+let lunchBook = null;          // 김밥 신청 검증이 쓰는 가짜 시트 (맨 아래)
+let lunchDb = () => ({ getResponseCode: () => 404, getContentText: () => '{}' });
 const SpreadsheetApp = {
-  openById: () => ({
+  CopyPasteType: { PASTE_FORMULA: 'FORMULA' },
+  openById: () => lunchBook || ({
     getSheetByName: () => ({
       getDataRange: () => ({ getValues: () => values }),
       getRange: (r, c) => ({
@@ -122,7 +126,7 @@ const post = (body) => {
 };
 const cell = (id) => values.find(r => r[0] === id)[5];
 
-ok('GAS 버전 36', gas.DG_VERSION === 36, String(gas.DG_VERSION));
+ok('GAS 버전 37', gas.DG_VERSION === 37, String(gas.DG_VERSION));
 
 // --- 1. 시트 O · 화면은 빈칸으로 봤다 · 보낸 값 X → 덮지 않는다 -------------------
 resetSheet();
@@ -320,6 +324,202 @@ for (const [who, token] of [['토큰 없음', undefined], ['관리자 표시 없
     if (res.code !== 'admin-required') break;
   }
   ok(`백업은 관리자만 — ${who}`, res.success === false && res.code === 'admin-required', JSON.stringify(res));
+}
+
+// ==========================================================================
+// 김밥 신청 (v37) — 앱에서 받은 신청을 DG신청 탭에 적고, 이어서 DB 에 넣는다
+//
+// 시트의 김밥 탭은 DG신청을 **수식으로** 읽는다. 그래서 '무엇을 적었나' 가 아니라 '김밥 탭이 무엇을
+// 읽게 되나' 를 본다. 아래 sheetReads 는 그 수식(실제 시트 + dgArchive v8)을 그대로 옮긴 것이다.
+// GAS 의 DG_lunchItemDates_ 와 따로 적었다 — 같은 것을 쓰면 틀려도 같이 틀린다.
+// ==========================================================================
+{
+  const at = (iso) => new Date(iso + 'T00:00:00Z');
+  const CLASS = [];                               // 2027-02-07 부터 40주. 자유교제가 8 · 9 · 11월에 한 번씩
+  const FREE = ['2027-08-01', '2027-09-05', '2027-11-07'];
+  for (let i = 0, n = 0; i < 40; i++) {
+    const d = new Date(at('2027-02-07').getTime() + i * 7 * 864e5).toISOString().slice(0, 10);
+    CLASS.push({ date: d, label: FREE.includes(d) ? '자유교제' : `${++n}강` });
+  }
+  const inMonth = (m) => CLASS.filter(d => d.date.startsWith(m)).map(d => d.date);
+  const PEOPLE = [['김하나', '1234', 'YF1', '조장'], ['이두리', '0077', 'YF1', '조원'], ['박세나', '3333', 'YF1', ''], ['최네오', '4444', 'YF1', '조원'],
+                  ['정다솔', '5555', 'YM1', '조장'], ['한여름', '6666', 'YM1', '조원']];
+  const HEAD = ['타임스탬프', '이메일 주소', 'Team', 'ID', '김밥', '김밥수량 [수량]', '시작주차', '담당교역자', '요청사항'];
+
+  class Tab {
+    constructor(name, values, formulas) { this.name = name; this.v = values; this.f = formulas || values.map(r => r.map(() => '')); this.log = []; this.typed = false; }
+    getMaxRows() { return this.v.length; }
+    getLastRow() { return this.v.length; }
+    getLastColumn() { return this.v[0].length; }
+    getDataRange() { return this.getRange(1, 1, this.v.length, this.v[0].length); }
+    insertRowsAfter(r, n) { for (const t of [this.v, this.f]) t.splice(r, 0, ...Array.from({ length: n }, () => t[0].map(() => ''))); }
+    getRange(r, c, nr = 1, nc = 1) {
+      const T = this;
+      if (r < 1 || c < 1 || nr < 1 || nc < 1 || r - 1 + nr > T.v.length || c - 1 + nc > T.v[0].length) throw new Error(`범위 밖 ${T.name} ${r},${c},${nr},${nc}`);
+      const cut = (t) => t.slice(r - 1, r - 1 + nr).map(row => row.slice(c - 1, c - 1 + nc));
+      const write = (R, C, v) => {
+        if (T.f[R][C]) throw new Error(`수식 칸을 덮었다 ${R + 1},${C + 1}`);
+        T.v[R][C] = T.spoil ? T.spoil(v) : v; T.log.push([R + 1, C + 1, v]);
+      };
+      return {
+        at: [T, r, c, nr, nc],
+        getValues: () => cut(T.v), getFormulas: () => cut(T.f),
+        setValue(v) { write(r - 1, c - 1, v); return this; },
+        setValues(b) { b.forEach((row, i) => row.forEach((v, j) => write(r - 1 + i, c - 1 + j, v))); return this; },
+        setNumberFormat() { if (T.typed) throw new Error('형식이 정해진 열입니다'); return this; },
+        copyTo(to) { const [t, r2, c2, n2] = to.at; for (let i = 0; i < n2; i++) t.f[r2 - 1 + i][c2 - 1] = T.f[r - 1][c - 1].replace(/\d+/, String(r2 + i)); },
+      };
+    }
+  }
+  let req, roster, kim, calls, dbFail, win;
+  const open = (month, dates) => ({ mode: 'auto', open: true, month, dates: dates || inMonth(month) });
+  const setup = (rows = [], { spare = 3 } = {}) => {
+    roster = new Tab('출석부(DB)', [['DG-2027', '', '', '', ...CLASS.map(() => '')], ['', '', '', '', ...CLASS.map(d => d.label)], ['Team', 'role', 'ID', 'Tel', ...CLASS.map(d => at(d.date))],
+      ...PEOPLE.map(([n, p, t, role]) => [t, role, n + p, '', ...CLASS.map(() => '')])]);
+    kim = new Tab('김밥', [['', '합계', ...CLASS.map(() => '')], ['', '', ...CLASS.map(d => d.label)], ['Team', 'ID', ...CLASS.map(d => at(d.date))]]);
+    const all = [HEAD.slice(), ...rows.map(([id, on, week]) => ['', '', '조', id, on, '', week, '', '']), ...Array.from({ length: spare }, () => ['', '', '', '', '신청', '', '', '', ''])];
+    req = new Tab('DG신청', all, all.map((r, i) => r.map((_, c) => (i && (c === 2 || c === 7) ? `=T(D${i + 1})` : ''))));
+    const tabs = { '출석부(DB)': roster, 'DG신청': req, 김밥: kim };
+    lunchBook = { getSheetByName: (n) => tabs[n] || null };
+    calls = []; dbFail = null; win = open('2027-03');
+  };
+  lunchDb = (name, args, key) => {
+    calls.push({ name, args, key, sheet: JSON.stringify(req.v) });
+    const code = dbFail && dbFail(name) || 200;
+    const body = name === 'dg_lunch_window' ? win : { saved: args.p_people.length, missing: [] };
+    return { getResponseCode: () => code, getContentText: () => JSON.stringify(code === 200 ? body : { message: 'boom' }) };
+  };
+  const LEAD = { name: '김하나', phone: '1234' };
+  const P = (name, dates) => ({ name, phone: PEOPLE.find(p => p[0] === name)[1], dates });
+  const send = (people, extra = {}) => post({ action: 'lunch', month: '2027-03', people, by: LEAD, ...extra });
+  const ID = (name) => name + PEOPLE.find(p => p[0] === name)[1];
+
+  // 김밥 탭 수식 그대로: 그 사람 ID 가 똑같고 김밥이 '신청' 인 줄의 시작주차를 쉼표로 나눠 본다
+  const sheetReads = (id) => {
+    const items = req.v.slice(1).filter(r => r[3] === id && r[4] === '신청').map(r => String(r[6])).join(',').split(',').map(s => s.trim()).filter(Boolean);
+    return CLASS.filter(({ date, label }) => items.some((item) => {
+      const month = Number(date.slice(5, 7)), md = `${month}/${Number(date.slice(8))}`;
+      if (item.endsWith('월')) return Number(item.replace('월', '')) === month;
+      if (item.endsWith('만')) return label === item.slice(0, -1) || md === item.slice(0, -1);
+      const first = CLASS.find(d => d.label === item);
+      return !!first && Number(first.date.slice(5, 7)) === month && date >= first.date;
+    })).map(d => d.date);
+  };
+  const line = (r) => req.v[r - 1].slice(3, 7).join('|');
+  const MAR = inMonth('2027-03'), TWO = MAR.slice(0, 2);
+  const SVC = 'service-key';
+  PROPS.DG_SUPABASE_URL = 'https://db.example'; PROPS.DG_SUPABASE_SERVICE_KEY = SVC;
+
+  setup([['옛사람9999', '신청', '3월']]);
+  res = send([P('김하나', MAR), P('이두리', []), P('박세나', MAR)]);
+  ok('김밥: 새 신청은 마지막 줄 아래에 폼과 같은 꼴로 적는다', res.success && res.saved === 3 && line(3) === '김하나1234|신청||3월' && line(4) === '박세나3333|신청||3월'
+     && req.v[2][1] === '앱' && req.v[2][0] instanceof Date, JSON.stringify([res, req.v.slice(1, 6)]));
+  ok('김밥: 신청 안 하는 사람은 줄을 안 만든다 (DB 에는 넣는다)', !req.v.some(r => r[3] === ID('이두리')) && calls.at(-1).args.p_people.some(p => p.name === '이두리' && !p.dates.length));
+  ok('김밥: 시트에 적은 **뒤에** DB 에 넣는다', calls.map(c => c.name).join() === 'dg_lunch_window,dg_lunch_apply' && calls[1].sheet.includes('박세나3333') && calls[1].key === SVC
+     && calls[1].args.p_cohort === 'DG-2027' && calls[1].args.p_month === '2027-03' && calls[1].args.p_by_admin === false, JSON.stringify(calls[1].args));
+  ok('김밥: 앞자리가 0 인 번호도 그대로 간다', calls[1].args.p_people.find(p => p.name === '이두리').phone === '0077');
+  let was = JSON.stringify(req.v); req.log = [];
+  send([P('김하나', MAR), P('이두리', []), P('박세나', MAR)]);
+  ok('김밥: 같은 것을 두 번 저장하면 시트에 아무것도 안 쓴다', !req.log.length && JSON.stringify(req.v) === was && calls.at(-1).name === 'dg_lunch_apply');
+  win = open('2027-03', TWO);
+  send([P('김하나', TWO), P('박세나', [])]);
+  ok("김밥: 두 주만은 '5강만,6강만' · 뺀 사람은 그 줄이 미신청이 된다", line(3) === '김하나1234|신청||5강만,6강만' && line(4) === '박세나3333|미신청||3월', line(3) + ' / ' + line(4));
+  send([P('박세나', TWO)]);
+  ok('김밥: 다시 신청하면 그 줄을 되살린다 (줄이 안 는다)', line(4) === '박세나3333|신청||5강만,6강만' && !req.v[4][3]);
+  ok('김밥: 수식 칸은 그대로 있다', req.f.slice(1).every((r, i) => r[2] === `=T(D${i + 2})` && r[7] === `=T(D${i + 2})`));
+
+  setup([], { spare: 0 });
+  send([P('김하나', MAR), P('이두리', MAR)]);
+  ok('김밥: 빈 줄이 없으면 늘려서 적는다', req.v.length === 3 && line(2) === '김하나1234|신청||3월' && line(3) === '이두리0077|신청||3월', JSON.stringify(req.v));
+  setup([['옛사람9999', '신청', '3월']], { spare: 0 });
+  send([P('김하나', MAR), P('이두리', MAR)]);
+  ok('김밥: 늘린 줄에도 윗줄의 수식을 옮긴다', req.f[2][2] === '=T(D3)' && req.f[3][7] === '=T(D4)', JSON.stringify(req.f));
+
+  win = open('2027-08'); const AUG = inMonth('2027-08');
+  setup([['김하나1234', '신청', '3월,4월,8월'], ['이두리0077', '신청', '자유교제만'], ['박세나3333', '신청', '8월'], ['박세나3333', '신청', '8월']]);
+  win = open('2027-08', AUG.slice(0, 1));
+  send([P('김하나', []), P('이두리', AUG.slice(0, 1)), P('박세나', AUG.slice(0, 1)), P('최네오', AUG.slice(0, 1))], { month: '2027-08' });
+  ok('김밥: 여러 달을 한 줄에 낸 사람은 그 달만 빠진다', line(2) === '김하나1234|신청||3월,4월', line(2));
+  ok('김밥: 자유교제는 이름이 겹치므로 날짜로 적는다 (다른 달 자유교제는 안 딸려 온다)', line(6) === '최네오4444|신청||8/1만' && sheetReads(ID('최네오')).join() === '2027-08-01', line(6));
+  ok("김밥: 이미 '자유교제만' 으로 낸 사람은 그 주가 들어 있으니 안 건드린다", line(3) === '이두리0077|신청||자유교제만');
+  ok('김밥: 같은 달을 두 번 낸 줄은 하나만 신청으로 남는다', line(4) === '박세나3333|신청||8/1만' && line(5) === '박세나3333|미신청||8월', line(4) + ' / ' + line(5));
+  send([P('이두리', [])], { month: '2027-08' });
+  ok('김밥: 여러 달에 걸린 항목에서 한 달만 빼면 다른 달은 날짜로 남는다', line(3) === '이두리0077|신청||9/5만,11/7만', line(3));
+
+  // --- 거절 ---
+  const refuse = (label, code, people, extra = {}, prep = () => {}) => {
+    setup([['김하나1234', '신청', '3월']]); prep(); was = JSON.stringify(req.v);
+    const r = send(people, extra);
+    ok(`김밥 거절: ${label}`, r.success === false && r.code === code && JSON.stringify(req.v) === was && !calls.some(c => c.name === 'dg_lunch_apply') && lockHeld === 0, JSON.stringify(r));
+  };
+  refuse('남의 조 사람이 섞였다', 'not-tutor', [P('이두리', MAR), P('한여름', MAR)]);
+  refuse('조장이 아니다', 'not-tutor', [P('이두리', MAR)], { by: P('이두리') });
+  refuse('누가 보냈는지 없다', 'not-tutor', [P('이두리', MAR)], { by: undefined });
+  refuse('받지 않는 때다', 'lunch-closed', [P('이두리', MAR)], {}, () => { win = { mode: 'auto', open: false, month: '2027-03', dates: MAR }; });
+  refuse('다른 달을 받는 중이다', 'lunch-closed', [P('이두리', inMonth('2027-04'))], { month: '2027-04' });
+  refuse('기간 밖의 주다', 'lunch-closed', [P('이두리', MAR)], {}, () => { win = open('2027-03', TWO); });
+  refuse('날짜 칸이 빠졌다 (있던 신청을 지우지 않는다)', 'lunch', [{ name: '김하나', phone: '1234' }]);
+  refuse('100명이 넘는다', 'lunch', Array.from({ length: 101 }, () => P('이두리', MAR)));
+  refuse('관리자라도 수업일이 아닌 날', 'lunch', [P('이두리', ['2027-03-08'])], { token: 'admin-token', by: undefined });
+  refuse('관리자 표시 없는 토큰으로 마감 뒤에', 'lunch-closed', [P('이두리', MAR)], { token: 'guest-token', by: undefined }, () => { win = { mode: 'closed', open: false, month: null }; });
+  refuse('기수 표식이 없다 (비운 시트)', 'no-cohort', [P('이두리', MAR)], {}, () => { roster.v[0][0] = ''; });
+  for (const [label, prep] of [['열 이름이 바뀌었다', () => { req.v[0][6] = '주차'; }], ['DB 함수가 없다', () => { dbFail = () => 404; }]]) {
+    setup([['김하나1234', '신청', '3월']]); prep(); was = JSON.stringify(req.v); res = send([P('이두리', MAR)]);
+    ok(`김밥 거절: ${label} — 무엇을 할지 알린다`, res.success === false && /시작주차|dg_lunch_request\.sql/.test(res.message) && JSON.stringify(req.v) === was && lockHeld === 0, res.message);
+  }
+
+  // --- 관리자 · 실패 ---
+  setup(); win = { mode: 'closed', open: false, month: null };
+  res = send([P('한여름', MAR.slice(3)), P('이두리', TWO)], { token: 'admin-token', by: undefined });
+  ok('김밥: 관리자는 마감 뒤에도 · 어느 조든 · 어느 주든 고친다', res.success && res.saved === 2 && sheetReads(ID('한여름')).join() === MAR[3] && calls.at(-1).args.p_by_admin === true, JSON.stringify(res));
+  setup();
+  res = send([P('이두리', MAR)], { token: 'admin-token' });
+  ok('김밥: 관리자로 로그인한 브라우저에서 조장 화면을 쓰면 조장이 넣은 것으로 남는다', res.success && calls.at(-1).args.p_by_admin === false);
+  setup();
+  res = send([P('이두리', MAR), { name: '없는이', phone: '0000', dates: MAR }]);
+  ok('김밥: 명단에 없는 사람은 알려 주고 나머지는 저장한다', res.success && res.saved === 1 && res.missing.join() === '없는이0000' && calls.at(-1).args.p_people.length === 1);
+  setup(); dbFail = (n) => (n === 'dg_lunch_apply' ? 500 : 200);
+  res = send([P('이두리', MAR)]);
+  ok("김밥: DB 만 실패하면 성공이라 하지 않고 '한 번 더' 를 알린다", res.success === false && res.code === 'lunch-db' && /한 번 더/.test(res.message) && line(2) === '이두리0077|신청||3월');
+  dbFail = null; req.log = []; res = send([P('이두리', MAR)]);
+  ok('김밥: 한 번 더 누르면 줄이 늘지 않고 끝난다', res.success && !req.log.length);
+  setup(); req.typed = true;
+  ok('김밥: 표(Table)의 형식이 정해진 열이어도 적힌다', send([P('이두리', MAR)]).success && line(2) === '이두리0077|신청||3월');
+  setup(); req.spoil = (v) => (v === '3월' ? at('2027-03-01') : v);
+  res = send([P('이두리', MAR)]);
+  ok("김밥: 시트가 '3월' 을 날짜로 바꿔 버리면 성공이라 하지 않는다", res.success === false && /2행/.test(res.message) && !calls.some(c => c.name === 'dg_lunch_apply'), res.message);
+  setup(); PROPS.DG_SUPABASE_URL = ''; was = JSON.stringify(req.v);
+  ok('김밥: Supabase 속성이 없으면 시트에도 안 적는다', send([P('이두리', MAR)]).success === false && JSON.stringify(req.v) === was);
+  PROPS.DG_SUPABASE_URL = 'https://db.example';
+
+  // --- 무작위로 600번 — 저장한 뒤 김밥 탭이 읽는 날짜가 **신청한 그대로**이고, 다른 것은 안 바뀐다 ---
+  let seed = 20270207;
+  const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const pick = (a) => a[rnd(a.length)];
+  const item = () => pick([() => `${2 + rnd(10)}월`, () => `${1 + rnd(37)}강만`, () => `${1 + rnd(37)}강`, () => '자유교제만', () => '8/1만', () => '사정 있음'])();
+  const wrong = [];
+  for (let round = 0; round < 60 && !wrong.length; round++) {
+    setup(Array.from({ length: rnd(9) }, () => [ID(pick(PEOPLE)[0]), pick(['신청', '신청', '미신청', '']), Array.from({ length: 1 + rnd(3) }, item).join(pick([',', ', ']))]));
+    for (let k = 0; k < 10; k++) {
+      const month = pick([...new Set(CLASS.map(d => d.date.slice(0, 7)))]);
+      const who = PEOPLE.map(p => p[0]).filter(() => rnd(2));
+      if (!who.length) continue;
+      const wants = who.map(n => P(n, pick([[], inMonth(month), inMonth(month).filter(() => rnd(2))])));
+      const before = Object.fromEntries(PEOPLE.map(([n]) => [n, sheetReads(ID(n))]));
+      const lines = req.v.length, ids = req.v.map(r => r[3]).filter(Boolean).length, from = JSON.stringify(req.v);
+      const r = send(wants, { month, token: 'admin-token', by: undefined });
+      const added = req.v.map(x => x[3]).filter(Boolean).length - ids;
+      for (const [n] of PEOPLE) {
+        const w = wants.find(x => x.name === n);
+        const expect = w ? [...before[n].filter(d => !d.startsWith(month)), ...w.dates].sort() : before[n];
+        if (sheetReads(ID(n)).join() !== expect.join()) wrong.push({ round, k, n, month, want: w?.dates, got: sheetReads(ID(n)), from: JSON.parse(from).slice(1), to: req.v.slice(1) });
+      }
+      if (!r.success || req.v.length < lines || added < 0 || added > wants.length) wrong.push({ round, k, r, added });
+    }
+  }
+  ok('김밥: 무작위 600번 — 김밥 탭이 읽는 날짜가 신청한 그대로고, 다른 달 · 다른 사람은 안 바뀐다', !wrong.length, JSON.stringify(wrong[0]));
+  lunchBook = null;
+  delete PROPS.DG_SUPABASE_SERVICE_KEY;
 }
 
 // --- Supabase 속성이 없으면 확인할 길이 없다 → 거절 (열어 두지 않는다) -----------

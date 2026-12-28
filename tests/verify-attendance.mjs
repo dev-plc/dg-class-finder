@@ -11,6 +11,7 @@
 // routePublicSupabase) — 잠긴 표를 읽으려 들면 거절하고 기록한다.
 
 import { serveRepo, launch, makeReporter, attendanceRowsFrom, routePublicSupabase, SHOT } from './lib/harness.mjs';
+import { lunchSave } from './lib/lunch-fake.mjs';
 
 const PORT = 8091;
 const server = await serveRepo(PORT);
@@ -419,6 +420,168 @@ ok('조회 화면은 잠긴 표를 한 번도 읽지 않는다', db.privateReads
 const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }));
 ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없다)',
    !/이조원|박과제|새로온이/.test(stored) && !/dg_members_v1/.test(stored), stored.slice(0, 200));
+
+// ==========================================================================
+// 김밥 신청 (v143) — 받는 동안에만 출석 옆에 붙는다. 저장 버튼은 하나, 보내는 것은 바뀐 것만
+//
+// 위의 검증은 전부 **닫힌 상태**에서 돌았다 — 그 화면이 예전과 같다는 확인은 위가 한다.
+// ==========================================================================
+{
+  const LS = ['2025-11-02', '2025-11-09', '2025-11-16', '2025-11-23', '2025-11-30', '2025-12-07', '2025-12-14', '2025-12-21', '2025-12-28']
+    .map((d, i) => ({ session_date: d, label: `${d.slice(5, 7)}/${d.slice(8)}`, name: `${i + 1}강` }));
+  const DEC = LS.slice(5).map(s => s.session_date);
+  const NOTE = '계좌 안내 <b>○○은행</b>\n000-0000 (예금주 예시)';
+  let lfx, today, sent, reply;
+  // 11월: 김조장 · 박과제가 신청했다. 12월은 아직 아무도 안 넣었다.
+  const reset = (req = {}) => {
+    lfx = { members: MEMBERS, sessions: LS, attendance: ATT_ROWS.slice(),
+      lunch: ['u1', 'u3'].flatMap(id => LS.slice(0, 5).map(s => ({ member_id: id, session_date: s.session_date, applied: true }))),
+      lunchReq: { mode: 'auto', openMonth: null, periods: {}, notes: [{ id: 1, body: NOTE }], requests: [], ...req } };
+    today = '2025-11-30'; sent = []; reply = null;
+  };
+  reset();
+  const ctx2 = await browser.newContext({ viewport: { width: 375, height: 900 }, deviceScaleFactor: 2 });
+  await ctx2.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` });
+  const p2 = await ctx2.newPage();
+  await p2.clock.install({ time: new Date('2025-11-30T05:00:00Z') });
+  const said = [];
+  let answer = true;
+  p2.on('dialog', d => { said.push(d.message()); (answer ? d.accept() : d.dismiss()).catch(() => {}); });
+  const errs = [];
+  p2.on('pageerror', e => errs.push(e.message));
+  const db2 = await routePublicSupabase(p2, () => lfx, { today: () => today });
+  await p2.route('**/script.google.com/**', (route) => {
+    const body = JSON.parse(route.request().postData() || '{}');
+    sent.push(body);
+    let out = reply && reply(body);
+    if (!out && body.action === 'lunch') out = lunchSave(lfx, body, today);
+    if (!out) {
+      for (const b of body.batch) {
+        const m = MEMBERS.find(x => x.name === b.name);
+        lfx.attendance = lfx.attendance.filter(a => !(a.member_id === m.id && a.session_date === body.session))
+          .concat({ member_id: m.id, session_date: body.session, status: b.status });
+      }
+      out = { success: true, version: 37, saved: body.batch.length, missing: [], kept: [], changed: [], dbPushed: true };
+    }
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(out) });
+  });
+  const enter = async (name = '김조장', phone = '1111') => {
+    await p2.goto(`http://localhost:${PORT}/`, { waitUntil: 'load' });
+    await p2.evaluate(() => localStorage.clear());
+    await p2.goto(`http://localhost:${PORT}/`, { waitUntil: 'load' });
+    await p2.fill('#name', name); await p2.fill('#phone', phone); await p2.click('#searchBtn');
+    await p2.waitForSelector('#resultContainer', { state: 'visible' });
+    await p2.waitForTimeout(200);
+  };
+  const see = () => p2.evaluate(() => ({
+    note: document.getElementById('lunchNote').hidden ? null : document.getElementById('lunchNote').innerText,
+    rows: [...document.querySelectorAll('#teamMemberList .lr-row:not(.lr-head)')].map(r => [r.querySelector('.member-name')?.textContent.replace(/\(.*/, ''), r.querySelector('.lr-btn').textContent, r.querySelector('.lr-btn').getAttribute('aria-pressed'), !!r.querySelector('.lr-prev')]),
+    head: document.querySelector('#teamMemberList .lr-head')?.innerText.replace(/\s+/g, ' ') || '',
+    bar: document.getElementById('attendanceSaveBar').innerText.replace(/\s+/g, ' ').trim(),
+    off: document.getElementById('saveAttendanceBtn').disabled,
+    old: document.querySelectorAll('#teamMemberList .team-member-item').length,
+    wide: document.documentElement.scrollWidth - innerWidth,
+  }));
+  const btns = async () => (await see()).rows.map(r => r[1]).join();
+  const tap = (name) => p2.locator('.lr-row', { hasText: name }).locator('.lr-btn').click();
+  const check = (name) => p2.locator('.lr-row', { hasText: name }).locator('.attendance-check').click();
+  const save = async () => { await p2.click('#saveAttendanceBtn'); await p2.waitForTimeout(300); };
+
+  await enter();
+  let v = await see();
+  ok('김밥: 받는 동안 안내 띠에 달 · 기간 · 마감 · 메모가 보인다',
+     /12월 김밥 신청을 받습니다/.test(v.note) && /12월 한 달 전체 \(4주\)/.test(v.note) && /12\/6\(토\) 밤까지/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
+  ok('김밥: 메모는 글자 그대로 보인다 (태그로 읽지 않는다)', v.note.includes('<b>○○은행</b>'));
+  ok('김밥: 두 칸의 머리글이 무엇의 칸인지 말한다', /11\/30 출석/.test(v.head) && /12월 김밥 한 달/.test(v.head), v.head);
+  ok('김밥: 지난달에 신청한 사람만 표시된다', v.rows.map(r => r[3]).join() === 'true,false,true,false', JSON.stringify(v.rows));
+  ok('김밥: 처음에는 아무도 신청이 아니고, 아직 입력 전이라고 말한다', v.rows.every(r => r[2] === 'false') && /12월 김밥 0명 · 아직 입력 전/.test(v.bar) && v.off, v.bar);
+  const lunchStat = () => p2.$eval('#teamSummaryCard .stat.lunch .stat-label', e => e.textContent.trim());
+  ok('김밥: 카드의 김밥 수는 이번 주 것이라고 적는다 (12월 신청과 안 헷갈리게)', await lunchStat() === '🍙 이번 주', await lunchStat());
+  ok('김밥: 폰 375px 에서 옆으로 넘치지 않는다', v.wide <= 0, String(v.wide));
+  await p2.locator('#teamMemberListContainer').screenshot({ path: `${SHOT}/attendance-lunch-mobile.png` });
+
+  await tap('김조장'); await tap('이조원');
+  v = await see();
+  ok('김밥: 누르면 그 줄만 바뀌고 저장 전이라고 말한다', v.rows.map(r => r[2]).join() === 'true,true,false,false' && /2명 · 저장 전/.test(v.bar) && !v.off, v.bar);
+  await save();
+  ok('김밥: 김밥만 누르면 **출석은 안 나간다**', sent.length === 1 && sent[0].action === 'lunch' && !('batch' in sent[0]), JSON.stringify(sent));
+  ok('김밥: 처음 저장은 조원 전부를 보낸다 (안 하는 사람도 입력한 것으로 남는다)',
+     sent[0].month === '2025-12' && sent[0].by.name === '김조장' && !('token' in sent[0])
+     && JSON.stringify(sent[0].people.map(p => [p.name, p.dates.length])) === JSON.stringify([['김조장', 4], ['이조원', 4], ['박과제', 0], ['새로온이', 0]]), JSON.stringify(sent[0]));
+  v = await see();
+  ok('김밥: 저장했다고 말한다', /12월 김밥 2명 저장 완료/.test(v.bar), v.bar);
+  await p2.clock.runFor(3000);
+  v = await see();
+  ok('김밥: 조금 뒤 저장됨 · 버튼은 꺼진다', /2명 · 저장됨/.test(v.bar) && v.off, v.bar);
+
+  sent.length = 0; await check('이조원'); await save();
+  ok('김밥: 출석만 고치면 **김밥은 안 나간다**', sent.length === 1 && Array.isArray(sent[0].batch), JSON.stringify(sent.map(b => b.action || 'att')));
+  await p2.clock.runFor(3000);
+  sent.length = 0; await check('이조원'); await tap('이조원'); await save();
+  ok('김밥: 둘 다 고치면 출석 다음에 김밥, 바뀐 사람만', sent.map(b => b.action || 'att').join() === 'att,lunch' && sent[1].people.map(p => `${p.name}${p.dates.length}`).join() === '이조원0', JSON.stringify(sent[1]));
+  ok('김밥: 둘 다 저장됐다고 말한다', /출석 저장됨 · .*김밥 1명 저장 완료/.test((await see()).bar), (await see()).bar);
+
+  // 저장하지 않은 선택은 회차를 바꿔도 · 다시 조회해도 남는다
+  await p2.clock.runFor(3000);
+  await tap('새로온이');
+  await p2.selectOption('#sessionPicker', '2025-11-09'); await p2.waitForTimeout(200);
+  ok('김밥: 회차를 바꿔도 고른 것이 남는다', await btns() === '🍙 신청함,신청,신청,🍙 신청함', await btns());
+  sent.length = 0; answer = false; await check('김조장'); await save();
+  ok("김밥: '지난 회차' 확인에서 멈추면 김밥도 안 나간다", sent.length === 0 && said.some(t => /11\/09|지난/.test(t)), said.join('|'));
+  answer = true; await check('김조장');
+  await p2.click('#searchBtn'); await p2.waitForTimeout(300);
+  ok('김밥: 다시 조회해도 고른 것이 남는다', await btns() === '🍙 신청함,신청,신청,🍙 신청함', await btns());
+
+  // 관리자가 한 사람만 다른 주로 고쳐 두었다
+  reset({ requests: MEMBERS.map((m, i) => ({ member_id: m.id, month: '2025-12', dates: i === 1 ? DEC.slice(0, 1) : [], saved_at: '2025-11-30T01:00:00Z', by_admin: true })) });
+  await enter();
+  ok('김밥: 관리자가 한 주만 넣은 사람은 그렇게 보인다', await btns() === '신청,🍙 1주만,신청,신청', await btns());
+  await tap('김조장'); await save();
+  ok('김밥: 누르지 않은 사람은 보내지 않는다 (관리자가 고친 것을 덮지 않는다)', sent.length === 1 && sent[0].people.map(p => p.name).join() === '김조장'
+     && lfx.lunchReq.requests.find(r => r.member_id === 'u2').dates.length === 1, JSON.stringify(sent));
+
+  // 지난달과 같게 · 신청 없음
+  reset(); await enter();
+  await p2.click('[data-lunch-all="prev"]');
+  ok("김밥: '지난달과 같게' 는 지난달에 한 사람만 켠다", await btns() === '🍙 신청함,신청,🍙 신청함,신청', await btns());
+  await p2.click('[data-lunch-all="none"]');
+  v = await see();
+  ok("김밥: '신청 없음' 은 아무도 없어도 저장할 수 있다", v.rows.every(r => r[2] === 'false') && !v.off && /0명 · 저장 전/.test(v.bar), v.bar);
+  await save();
+  ok('김밥: 0명으로 저장하면 입력한 조가 된다', lfx.lunchReq.requests.length === 4 && lfx.lunchReq.requests.every(r => !r.dates.length));
+  await p2.click('[data-lunch-copy="0"]'); await p2.waitForTimeout(100);
+  ok('김밥: 메모를 그대로 복사한다', await p2.evaluate(() => navigator.clipboard.readText()) === NOTE);
+
+  // 폼으로 미리 낸 사람 — 앱에 저장한 적이 없어도 신청으로 보인다
+  reset({ periods: { '2025-12': { dates: DEC.slice(0, 2), close: null } } });
+  lfx.lunch.push(...DEC.map(d => ({ member_id: 'u4', session_date: d, applied: true })));
+  await enter(); v = await see();
+  ok('김밥: 두 주만 받으면 기간과 머리글이 그렇게 바뀐다', /12\/7, 12\/14 \(2주만\)/.test(v.note) && /2주만/.test(v.head), v.note + v.head);
+  ok('김밥: 폼으로 미리 낸 사람은 신청으로 보인다', v.rows[3][1] === '🍙 신청함', JSON.stringify(v.rows));
+  await tap('김조장'); await save();
+  ok('김밥: 정해진 주만 나간다', sent[0].people.every(p => p.dates.every(d => DEC.slice(0, 2).includes(d))) && sent[0].people[0].dates.length === 2 && sent[0].people[3].dates.length === 2, JSON.stringify(sent[0]));
+
+  // 실패
+  reset(); await enter(); said.length = 0;
+  reply = (b) => (b.action === 'lunch' ? { success: false, version: 36, message: '저장할 대상이 없습니다.' } : null);
+  await tap('김조장'); await save();
+  ok('김밥: 옛 스크립트면 까닭을 알리고 고른 것은 남는다', /옛 버전/.test(said.join()) && /1명 · 저장 전/.test((await see()).bar), said.join());
+  reply = (b) => (b.action === 'lunch' ? null : { success: false, version: 37, message: '시트가 바쁩니다' });
+  said.length = 0; await check('이조원'); await save();
+  ok('김밥: 출석만 실패하면 김밥은 저장하고 무엇이 안 됐는지 말한다', lfx.lunchReq.requests.length === 4 && /출석은 저장 안 됨.*김밥 1명 저장 완료/.test((await see()).bar) && said.length === 1, (await see()).bar + said.join());
+  await p2.clock.runFor(7000); reply = null; said.length = 0;
+  today = '2025-12-07'; await tap('이조원'); if (!(await see()).off) await save();
+  await p2.waitForTimeout(300); v = await see();
+  ok('김밥: 그새 마감됐으면 알리고 신청 칸을 거둔다', /받지 않습니다/.test(said.join()) && v.note === null && !v.rows.length && v.old === 4, said.join() + JSON.stringify(v));
+
+  // 조장이 아닌 사람 · 새 나감
+  reset(); await enter('이조원', '2222');
+  ok('김밥: 조원에게는 신청 칸도 메모도 안 보인다', !(await p2.evaluate(() => document.body.innerText)).includes('예금주') && (await see()).note === null);
+  ok('김밥: 조원으로 바꿔 조회해도 앞사람의 메모가 남지 않는다', !(await p2.content()).includes('000-0000 (예금주'));
+  ok('김밥: 잠긴 표를 읽지 않고, 계좌 안내를 브라우저에 남기지 않는다', !db2.privateReads.length && !(await p2.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes('예금주'), db2.privateReads.join());
+  ok('김밥: 화면 오류가 없다', !errs.length, errs.join());
+  await ctx2.close();
+}
 
 await browser.close();
 server.close();
