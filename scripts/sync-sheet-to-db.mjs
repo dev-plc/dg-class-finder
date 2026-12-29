@@ -244,7 +244,7 @@ if (skipped.length) {
 // 김밥이 지워진다. 표식(A1)을 둔 채 시트를 비웠거나, 명단 탭을 못 읽은 것이다.
 if (!members.length) {
   console.log(`❌ 시트의 명단이 비어 있습니다. '${COHORT_ID}' 의 DB 를 건드리지 않고 멈춥니다.`);
-  console.log('   새 기수를 준비하며 시트를 비운 것이라면, 명단을 넣고 \'새 기수 준비 → 3. 새 기수 시작\' 을 하세요.');
+  console.log('   기수를 바꾸다 멈춘 것이라면, 시트 메뉴 \'새 기수 준비 → 3. 기수 바꾸기\' 를 한 번 더 눌러 끝내세요.');
   process.exit(1);
 }
 
@@ -506,6 +506,24 @@ if (sessionRows.length) {
   console.log('▶ dg_sessions');
   await upsert('dg_sessions', sessionRows, 'cohort_id,session_date');
   console.log(`   ${sessionRows.length}건 반영`);
+
+  // 쉬는 주를 빼면 마지막 날짜가 시트에서 없어진다. 넣기만 하면 그 날짜가 앱에 계속 남는다.
+  // **앞으로의 날짜 가운데 출석이 하나도 없는 것만** 지운다 — 지난 날짜는 시트에 열이 없어도 기록의 근거다.
+  const inSheet = new Set(sessionRows.map(s => s.session_date));
+  const todayKst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  const { data: ahead, error } = await sb.from('dg_sessions').select('session_date')
+    .eq('cohort_id', COHORT_ID).gt('session_date', todayKst);
+  if (error) throw new Error(`dg_sessions 조회 실패: ${error.message}`);
+  let gone = 0;
+  for (const date of (ahead || []).map(s => s.session_date).filter(d => !inSheet.has(d))) {
+    const { data: used, error: attErr } = await sb.from('dg_attendance').select('member_id').eq('session_date', date).limit(1);
+    if (attErr) throw new Error(`dg_attendance 조회 실패: ${attErr.message}`);
+    if (used?.length) continue;
+    const { error: delErr } = await sb.from('dg_sessions').delete().eq('cohort_id', COHORT_ID).eq('session_date', date);
+    if (delErr) throw new Error(`dg_sessions 정리 실패(${date}): ${delErr.message}`);
+    gone++;
+  }
+  if (gone) console.log(`   🧹 시트에서 없어진 앞으로의 날짜 ${gone}개 삭제`);
 }
 
 // -------------------------------------------------------------------- 김밥

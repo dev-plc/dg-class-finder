@@ -82,6 +82,7 @@ let noSecondsColumn = false;  // 걸린 시간 열이 아직 없는 DB
 let deleted = [];             // 지운 것 (검증용)
 let purgeReads = 0;
 const onsite = { dg_onsite_members: [], dg_onsite: [] };   // 온라인 성도의 현장참석 두 표
+let sessionsDb = [];          // dg_sessions { cohort_id, session_date }
 let onsiteTables = true;      // false 면 아직 dg_onsite.sql 을 안 돌린 DB
 
 const body = (req) => new Promise(r => {
@@ -130,8 +131,22 @@ const db = createServer(async (req, res) => {
       deleted.push({ date, ids, n: before - attendance.length });
       return send([]);
     }
+    const only = url.searchParams.get('session_date') || '';
+    if (only.startsWith('eq.')) return send(attendance.filter(a => a.session_date === only.slice(3)));   // 날짜 하나만 묻는다 (회차 정리)
     purgeReads++;
     return send(attendance.map(a => ({ member_id: a.member_id, session_date: a.session_date })));
+  }
+
+  if (table === 'dg_sessions') {
+    const cohort = (url.searchParams.get('cohort_id') || '').slice(3), date = url.searchParams.get('session_date') || '';
+    if (req.method === 'POST') {
+      for (const r of JSON.parse(await body(req))) if (!sessionsDb.some(s => s.cohort_id === r.cohort_id && s.session_date === r.session_date)) sessionsDb.push(r);
+      return send([]);
+    }
+    // 조건이 빠진 삭제는 표를 통째로 비운다 — 그대로 흉내 낸다
+    const hit = (s) => (!cohort || s.cohort_id === cohort) && (!date || (date.startsWith('gt.') ? s.session_date > date.slice(3) : s.session_date === date.slice(3)));
+    if (req.method === 'DELETE') { sessionsDb = sessionsDb.filter(s => !hit(s)); return send([]); }
+    return send(sessionsDb.filter(hit));
   }
 
   if (table === 'dg_homework') {
@@ -465,6 +480,24 @@ ok('8. 김밥 필드가 아예 없는 옛 GAS 는 따로 안내한다',
 }
 
 // ==========================================================================
+// 11. 시트에서 없어진 앞으로의 날짜
+//
+// 쉬는 주를 빼면(dgArchive v13) 마지막 날짜가 없어진다. 넣기만 하면 앱에 빈 회차가 남는다.
+// ==========================================================================
+{
+  const key = (s) => s.cohort_id + ' ' + s.session_date, S = (c, d) => ({ cohort_id: c, session_date: d });
+  const extra = [S(COHORT, '2026-05-03'), S(COHORT, '2099-01-04'), S(COHORT, '2099-01-11'), S('DG-2025', '2099-01-04')];
+  const only = [{ member_id: 'gone', session_date: '2099-01-11', status: 'O' }];
+  sessionsDb = extra.slice(); attendance = only.slice(); sheetAtt = {};
+  let r = await run();
+  ok('11. 앞으로의 날짜가 시트에서 없어졌으면 DB 에서도 지운다', r.status === 0 && !sessionsDb.some(s => key(s) === COHORT + ' 2099-01-04') && /앞으로의 날짜 1개 삭제/.test(r.out), sessionsDb.map(key).join());
+  ok('11. 지난 날짜 · 출석이 있는 날짜 · 다른 기수는 남긴다', [extra[0], extra[2], extra[3], ...DATES.map(d => S(COHORT, d))].every(s => sessionsDb.some(x => key(x) === key(s))), sessionsDb.map(key).join());
+  sessionsDb = extra.slice(); sessionShape = 'none';
+  r = await run(); sessionShape = 'sessions';
+  ok('11. 회차를 못 받아 왔으면 안 지운다', sessionsDb.length === extra.length, sessionsDb.map(key).join());
+}
+
+// ==========================================================================
 // 10. 명단이 비어 있으면 아무것도 쓰지 않는다
 //
 // 표식(A1)을 둔 채 시트를 비우면 '명단 0명' 이 온다. 그대로 가면 이번 기수가 모두 내려가고
@@ -475,7 +508,7 @@ dbWrites = 0;
 const r10 = await run(['--allow-purge']);
 ok('10. 명단이 비었으면 멈춘다 (--allow-purge 여도)', r10.status === 1, `종료코드 ${r10.status}`);
 ok('10. DB 에 아무것도 쓰지 않는다', dbWrites === 0, `${dbWrites}번`);
-ok('10. 왜 멈췄고 무엇을 할지 말한다', /명단이 비어 있습니다/.test(r10.out) && /새 기수 시작/.test(r10.out));
+ok('10. 왜 멈췄고 무엇을 할지 말한다', /명단이 비어 있습니다/.test(r10.out) && /기수 바꾸기/.test(r10.out));
 
 gas.close();
 db.close();
