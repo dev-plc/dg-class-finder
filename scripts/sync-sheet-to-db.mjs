@@ -698,10 +698,26 @@ if (Array.isArray(gas.homework) && gas.homework.length) {
   console.log('▶ dg_homework');
   const uuidById = new Map(saved.map(m => [normId(`${m.name}${m.phone || ''}`), m.id]));
 
+  // 낸 날짜로 기수를 가린다 — 같은 사람이 지난 기수에 낸 같은 강의를 이번 기수로 넣지 않는다 (docs/RULES.md).
+  // ⚠️ 시트의 과제소감문출석.gs 와 같은 규칙 · 같은 숫자다. 한쪽만 고치면 시트와 앱이 어긋난다.
+  const HOMEWORK_LEAD_DAYS = 21;
+  const lectureKey = v => trim(v).replace(/\s/g, '').replace(/^제?(\d+)강.*$/, '$1강');
+  const dayOf = new Map();                                  // 강의 → 수업 날짜. 이름이 겹치면 앞의 것
+  for (const s of sessionRows) if (s.name && !dayOf.has(lectureKey(s.name))) dayOf.set(lectureKey(s.name), s.session_date);
+  const firstDay = [...sheetSessionDates].sort()[0];
+  const isPast = (when, lecture) => {
+    const day = dayOf.get(lectureKey(lecture)) || firstDay;  // 몇 강인지 모르면 첫 수업으로 견준다
+    if (!when || !day) return false;                         // 날짜를 모르면 지금 기수로 본다
+    return when.slice(0, 10) < new Date(Date.parse(day) - HOMEWORK_LEAD_DAYS * 864e5).toISOString().slice(0, 10);
+  };
+
   const rows = [];
   const unknown = [];
-  let blank = 0;
+  let blank = 0, past = 0;
   for (const h of gas.homework) {
+    // 형태를 확인하고 넣는다. 날짜가 아니면 비워 둔다 ('260823' 이라고 적은 칸은 2614년으로 온다).
+    const when = /^20\d\d-/.test(trim(h.submittedAt)) && Date.parse(trim(h.submittedAt)) ? trim(h.submittedAt) : null;
+    if (isPast(when, h.lecture)) { past++; continue; }        // 이름을 찾기 전에 뺀다 — 지난 기수 사람까지 '명단에 없음' 으로 나온다
     const uuid = uuidById.get(normId(h.id));
     if (!uuid) { unknown.push(trim(h.id)); continue; }
 
@@ -726,12 +742,12 @@ if (Array.isArray(gas.homework) && gas.homework.length) {
       lecture,
       kind,
       content: content || null,
-      // 형태를 확인하고 넣는다. 날짜가 아니면 비워 둔다.
-      submitted_at: Date.parse(trim(h.submittedAt)) ? trim(h.submittedAt) : null,
+      submitted_at: when,
     });
   }
 
   // 실명은 안 적는다 — 공개 저장소이고 Actions 로그도 공개다 (CLAUDE.md 6).
+  if (past) console.log(`   ℹ️ 지난 기수 때 낸 과제 ${past}건은 넣지 않았습니다 (그 강의 수업 ${HOMEWORK_LEAD_DAYS / 7}주 전보다 먼저 낸 것).`);
   if (blank) console.log(`   ℹ️ 내용이 빈 응답 ${blank}건은 제출로 세지 않았습니다.`);
 
   if (unknown.length) {

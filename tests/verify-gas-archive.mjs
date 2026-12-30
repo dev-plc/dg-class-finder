@@ -59,6 +59,7 @@ class Sheet {
     Object.assign(this, { ss, name, values, formulas: formulas || blank(), notes: notes || blank(), fmt: {}, hidden, spill: {}, rules: {} });   // rules: { '줄,열': 데이터 확인 규칙 }
   }
   getName() { return this.name; }
+  getParent() { return this.ss; }
   setName(n) { burn(); this.name = n; }
   getType() { return 'GRID'; }
   getMaxRows() { return this.values.length; }
@@ -420,28 +421,88 @@ const same = (b) => JSON.stringify([b.db.values, b.db.formulas]) === b.snap && !
   ok('공유: 해당하는 줄이 없으면 빈 창 대신 알린다', /줄이 없습니다/.test(alerts[0]?.text) && !dialogs.length);
 }
 
-// ── 2-3. 과제소감문출석.gs — A2 에 강의명이 있어도 진짜 출석 열을 찾는다 ─────────
+// ── 2-3. 과제소감문출석.gs — 진짜 출석 열을 찾는가 · 낸 날짜로 기수를 가리는가 ─────────
 {
-  const hw = { SpreadsheetApp: { getActiveSpreadsheet: () => active, getUi: () => ui }, String };
+  const code = readFileSync(join(ROOT, 'scripts', 'gas', 'sheet-bound', '과제소감문출석.gs'), 'utf8');
+  const hw = { SpreadsheetApp: { getActiveSpreadsheet: () => active, getUi: () => ui }, Utilities, String, Date, Math, RegExp };
   vm.createContext(hw);
-  vm.runInContext(readFileSync(join(ROOT, 'scripts', 'gas', 'sheet-bound', '과제소감문출석.gs'), 'utf8'), hw);
-  const setup = () => {
+  vm.runInContext(code, hw);
+  const D = (d, time = '00:00:00') => new Date(`${d}T${time}+09:00`), HW = '과제+소감문';
+  const setup = (rows, days = ['2027-11-28', '2027-12-05']) => {
     const book = new Book('출석부', 'R'); active = book;
     const pad = (a, n) => [...a, ...Array(n - a.length).fill('')];
     const db = new Sheet(book, '출석부(DB)', [
-      pad(['DG-2026'], 18), [...pad(['35강'], 16), '34강', '35강'], [...pad(['.note'], 9), 'ID', ...Array(6).fill(''), 'd1', 'd2'],
-      [...pad([''], 9), '가나1111', ...Array(6).fill(''), 'X', 'X'],
+      pad(['DG-2027'], 18), [...pad(['35강'], 16), '34강', '35강'], [...pad(['.note'], 9), 'ID', ...Array(6).fill(''), ...days.map(d => (d ? D(d) : ''))],
+      [...pad([''], 9), '가나1111', ...Array(6).fill(''), 'X', 'X'], [...pad([''], 9), '다라2222', ...Array(6).fill(''), 'O', 'x'], [...pad([''], 9), '마바3333', ...Array(6).fill(''), 'X', '◎'],
     ]);
-    const form = new Sheet(book, '과제제출', [Array(7).fill('h'), ['', '', '가나 1111', '', '', '35강', '과제+소감문']]);
-    for (const s of [db, form]) { s.getDataRange = () => s.getRange(1, 1, s.getMaxRows(), s.getMaxColumns()); book.sheets.push(s); }
-    return { db, form };
+    const form = new Sheet(book, '과제제출', [Array(7).fill('h'), ...rows.map(([when, id, lec, kind = HW]) => [when, '', id, '', '', lec, kind])]);
+    book.sheets.push(db, form);
+    const cells = () => db.values.slice(3).map(r => r[16] + r[17]).join(' ');
+    // 구글이 넘기는 것과 같은 꼴 — 고친 범위
+    const edit = (r, c, nr = 1, nc = 1, sheet = form) => hw.onEdit({ range: { getSheet: () => sheet, getRow: () => r, getColumn: () => c, getNumRows: () => nr, getNumColumns: () => nc } });
+    return { db, form, cells, edit };
   };
-  let { db, form } = setup();
-  hw.processAttendance(form, 2);
-  ok("A2 가 '35강' 이어도 과제가 35강 칸에 들어간다", db.values[3][17] === '과제' && db.values[3][16] === 'X' && db.values[3][0] === '', JSON.stringify([db.values[3][0], db.values[3][16], db.values[3][17]]));
-  ({ db, form } = setup());
+  const day = (v) => (v instanceof Date ? formatDate(v, 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss') : v);
+
+  let s = setup([[D('2027-12-05'), '가나 1111', '35강']]);
+  hw.processAttendance(s.form, 2);
+  ok("A2 가 '35강' 이어도 과제가 35강 칸에 들어간다", s.cells() === 'X과제 Ox X◎' && s.db.values[3][0] === '', s.cells());
+  s = setup([[D('2027-12-05'), '가나 1111', '35강']]);
   hw.syncAllAttendance();
-  ok("'전체 결석 일괄 동기화' 도 같다", db.values[3][17] === '과제' && db.values[3][0] === '');
+  ok("'전체 결석 일괄 동기화' 도 같다", s.cells() === 'X과제 Ox X◎' && s.db.values[3][0] === '', s.cells());
+
+  // 같은 사람이 지난 기수(2026)에도 같은 강의를 냈다
+  const mixed = [[D('2026-12-20', '19:30:00'), '가나1111', '35강'], [D('2026-12-13'), '마바3333', '34강'], [D('2027-12-06', '08:00:00'), '다라2222', '35강']];
+  s = setup(mixed); alerts.length = 0;
+  hw.syncAllAttendance();
+  ok('과제: 지난 기수에 낸 같은 강의는 붙지 않고, 이번 기수 것만 붙는다', s.cells() === 'XX O과제 X◎', s.cells());
+  ok('과제: 몇 건을 건너뛰었는지 알린다', /^1개의[\s\S]*지난 기수 때 낸 과제 2건은 건너뛰었습니다/.test(alerts.at(-1)?.title), alerts.at(-1)?.title);
+  s = setup([mixed[0]]);
+  hw.onFormSubmit({ range: { getSheet: () => s.form, getRow: () => 2 } });
+  ok('과제: 폼으로 들어와도 같다 (뒤늦게 들어온 지난 기수 과제)', s.cells() === 'XX Ox X◎', s.cells());
+  s = setup([[D('2027-12-04', '23:59:59'), '가나1111', '35강']]);
+  hw.onFormSubmit({ range: { getSheet: () => s.form, getRow: () => 2 } });
+  ok('과제: 폼으로 들어온 이번 기수 과제는 바로 붙는다', s.cells() === 'X과제 Ox X◎', s.cells());
+  s = setup([[D('2027-11-14'), '가나1111', '35강'], [D('2027-11-06', '23:59:59'), '가나1111', '34강']]);
+  hw.syncAllAttendance();
+  ok('과제: 수업 3주 전 그날부터 이번 기수다 (하루 전은 아니다)', s.cells() === 'X과제 Ox X◎', s.cells());
+  s = setup([['', '가나1111', '35강'], ['모름', '가나1111', '34강']]);
+  hw.syncAllAttendance();
+  ok('과제: 날짜를 모르면 지금 기수로 본다', s.cells() === '과제과제 Ox X◎', s.cells());
+  s = setup([mixed[0]], ['', '']);
+  hw.syncAllAttendance();
+  ok('과제: 출석부에 수업 날짜가 없어도 멈추지 않는다', s.cells() === 'X과제 Ox X◎', s.cells());
+
+  s = setup([[D('2027-12-05'), '마바3333', '35강'], [D('2027-12-05'), '다라2222', '34강']]);
+  hw.syncAllAttendance();
+  ok("과제: '◎' 와 'O' 는 덮지 않는다", s.cells() === 'XX Ox X◎', s.cells());
+
+  // 손으로 넣은 줄의 날짜
+  const now = formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd') + ' 00:00:00';
+  s = setup([['', '가나1111', '35강'], [D('2027-12-05', '10:00:00'), '다라2222', '35강'], ['', '', ''], ['', '마바3333', '34강', '과제']], [now.slice(0, 10), now.slice(0, 10)]);
+  s.edit(2, 1, 4, 7);
+  ok('손 입력: 붙여넣은 줄 모두에 오늘 날짜가 적힌다 — 이미 있는 날짜 · 아이디 없는 줄은 그대로', [2, 3, 4, 5].map(r => day(s.form.values[r - 1][0])).join('|') === [now, '2027-12-05 10:00:00', '', now].join('|'), s.form.values.slice(1).map(r => day(r[0])).join(' | '));
+  ok('손 입력: 붙여넣은 줄을 모두 반영한다 (첫 줄만이 아니다)', s.cells() === 'X과제 O과제 X◎', s.cells());
+  const serial = (ymd) => new Date(Date.UTC(1899, 11, 30) + ymd * 864e5 - 9 * 3600e3);      // 날짜 형식인 칸에 260823 을 적으면 이렇게 온다 (2614년)
+  s = setup([[270823, '가나1111', '35강'], [serial(271205), '가나1111', '35강'], ['20271206', '다라2222', '35강'], [46257, '마바3333', '34강'], [270231, '가나1111', '34강'], [823, '가나1111', '34강']]);
+  s.edit(2, 1, 6, 1);
+  ok("손 입력: '260823' 처럼 적은 것을 진짜 날짜로 고친다", s.form.values.slice(1, 5).map(r => day(r[0])).join('|') === ['2027-08-23', '2027-12-05', '2027-12-06', '2026-08-23'].map(d => d + ' 00:00:00').join('|'), s.form.values.slice(1).map(r => day(r[0])).join(' | '));
+  ok('손 입력: 없는 날짜는 건드리지 않는다', s.form.values[5][0] === 270231 && s.form.values[6][0] === 823);
+  ok('손 입력: 고친 날짜로 기수를 가린다 (8월에 낸 35강은 지난 기수)', s.cells() === '과제과제 O과제 X◎', s.cells());
+  s = setup([['', '가나1111', '35강']]);
+  s.edit(2, 1);
+  ok('손 입력: A열만 지운 것은 다시 채우지 않는다', s.form.values[1][0] === '');
+  s = setup([[D('2027-12-05'), '가나1111', '35강']]); writes = 0;
+  s.edit(1, 1, 1, 7); s.edit(4, 1, 1, 7, s.db);
+  ok('손 입력: 머리글 · 다른 탭을 고친 것에는 아무것도 안 한다', writes === 0 && s.cells() === 'XX Ox X◎', `${writes}번 씀`);
+  s = setup([[D('2027-12-05'), '가나1111', '35강', '과제']]); writes = 0;
+  s.edit(2, 1, 1, 7);
+  ok("손 입력: '과제' 만 낸 것은 결석을 메우지 않는다 · 출석부를 읽지도 않는다", writes === 0 && !s.db.fullReads && s.cells() === 'XX Ox X◎', s.cells());
+
+  // 시트와 동기화가 같은 숫자를 쓰는가 — 다르면 시트는 '과제' 인데 앱에는 제출이 없다
+  const lead = (text) => /HOMEWORK_LEAD_DAYS = (\d+)/.exec(text)?.[1];
+  const both = [code, readFileSync(join(ROOT, 'scripts', 'sync-sheet-to-db.mjs'), 'utf8')].map(lead);
+  ok('과제: 시트 스크립트와 동기화의 기준 날수가 같다', both[0] === '21' && both[1] === '21', both.join(' · '));
 }
 
 // ── 3. 옮기기 ────────────────────────────────────────────────────────
