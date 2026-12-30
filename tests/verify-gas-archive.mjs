@@ -5,7 +5,7 @@
 //
 // 주차 사본 흐름: 출석부(DB) → 사본(메모 비움) → 메모 적기 → 필터 + 담당교역자 순 → 보기용으로 내보내기.
 // 메모는 사본에만 있다 — 출석부(DB) 가 그 이름으로 나가 메모를 덮으면 안 되고, 출석부(DB) 에는 필터 · 정렬이
-// 걸리면 안 된다 (행 순서가 앱의 조원 차례다). A2 를 과제제출.gs 가 출석 열로 착각하지 않는지도 본다.
+// 걸리면 안 된다 (행 순서가 앱의 조원 차례다). A2 를 과제소감문출석.gs 가 출석 열로 착각하지 않는지도 본다.
 //
 // 새 기수 준비 흐름: 준비 탭(명단 · 날짜 · 안내방) → DB 백업(doGet.js v39 — 작업 시트 + 보기용의 지난 주차 탭) → 기수 바꾸기
 // (보관용 → 비우기 → 옮기기 → 표식 → 새 보기용). 두 프로젝트의 코드를 같은 가짜 시트 위에서 이어 돌린다 — 백업 표시(지문)를
@@ -420,11 +420,11 @@ const same = (b) => JSON.stringify([b.db.values, b.db.formulas]) === b.snap && !
   ok('공유: 해당하는 줄이 없으면 빈 창 대신 알린다', /줄이 없습니다/.test(alerts[0]?.text) && !dialogs.length);
 }
 
-// ── 2-3. 과제제출.gs — A2 에 강의명이 있어도 진짜 출석 열을 찾는다 ─────────
+// ── 2-3. 과제소감문출석.gs — A2 에 강의명이 있어도 진짜 출석 열을 찾는다 ─────────
 {
   const hw = { SpreadsheetApp: { getActiveSpreadsheet: () => active, getUi: () => ui }, String };
   vm.createContext(hw);
-  vm.runInContext(readFileSync(join(ROOT, 'scripts', 'gas', 'sheet-bound', '과제제출.gs'), 'utf8'), hw);
+  vm.runInContext(readFileSync(join(ROOT, 'scripts', 'gas', 'sheet-bound', '과제소감문출석.gs'), 'utf8'), hw);
   const setup = () => {
     const book = new Book('출석부', 'R'); active = book;
     const pad = (a, n) => [...a, ...Array(n - a.length).fill('')];

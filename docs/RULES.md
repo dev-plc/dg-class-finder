@@ -62,7 +62,7 @@
 
 ## 시트의 '과제' — 세 번째 값
 
-출석부(DB) 시트에 붙은 GAS(`scripts/gas/sheet-bound/과제제출.gs`)가, 과제+소감문을
+출석부(DB) 시트에 붙은 GAS(`scripts/gas/sheet-bound/과제소감문출석.gs`)가, 과제+소감문을
 낸 사람의 **결석 칸(`X`·`x`)을 `'과제'` 로 바꾼다.** 폼 응답이 들어올 때(`onFormSubmit`),
 손으로 고칠 때(`onEdit`), 그리고 메뉴 '전체 결석 일괄 동기화' 를 누를 때.
 
@@ -118,7 +118,7 @@ GAS 가 **덮어쓰기를 거부하고**(`kept`) 그 사실을 화면에 알린�
 **`'과제+소감문'` 이 든 것만 인정**이다 (`members-data.js` `isFullHomework()`).
 
 ⚠️ 시트에 붙은 GAS 와 **같은 규칙**이다 —
-`과제제출.gs` `if (String(assignment).indexOf('과제+소감문') === -1) return;`
+`과제소감문출석.gs` `if (String(assignment).indexOf('과제+소감문') === -1) return;`
 공백을 지우거나 대소문자를 맞추지 않는다. **한쪽만 고치면** 시트는 칸을 안 바꿨는데
 화면은 인정하는 어긋남이 난다.
 
