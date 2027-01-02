@@ -9,9 +9,9 @@
 import {
   compareMemberOrder, getLunchAdmin, getMembers, getSessions, getSheetLunch,
   saveLunch, saveLunchNote, saveLunchPeriod, setLunchMode,
-} from './members-data.js?v=157';
-import { h } from './dom.js?v=157';
-import { closeText, copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=157';
+} from './members-data.js?v=158';
+import { h } from './dom.js?v=158';
+import { closeText, copyText, dayText, isFullMonth, mdText, monthText, partText, periodText, sameDates } from './lunch-request.js?v=158';
 
 // 온라인 · 오프라인 조는 모여서 먹는 날에만 신청한다. '아직 입력 안 한 조' 로 재촉하지 않는다.
 const OPTIONAL_PLACES = new Set(['온라인', '오프라인']);
@@ -427,8 +427,9 @@ function openFix(t, scroll = false) {
 }
 
 async function copyMissing(btn, m, miss) {
+  const part = partText(m.dates, m.class_dates);
   const ok = await copyText(`${monthText(m.month)} 김밥 신청을 ${closeText(m.close_on)}까지 받습니다.\n`
-    + `기간: ${periodText(m.month, m.dates, m.class_dates)}\n`
+    + (part ? `기간: ${part}\n` : '')
     + `아직 입력 안 한 조: ${miss.map(t => t.name).join(', ')}`);
   btn.textContent = ok ? '복사됨' : '복사 안 됨';
   setTimeout(() => { btn.textContent = '조장에게 보낼 문구 복사'; }, 1500);

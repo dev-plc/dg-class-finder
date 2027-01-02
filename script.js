@@ -36,11 +36,11 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=157';
+} from './scripts/members-data.js?v=158';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=157';
-import { adminSignIn } from './scripts/admin-auth.js?v=157';
-import { closeText, copyText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=157';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=158';
+import { adminSignIn } from './scripts/admin-auth.js?v=158';
+import { closeText, copyText, mdText, monthText, partText } from './scripts/lunch-request.js?v=158';
 
 // 1-1. 내 정보 기억
 //
@@ -1078,7 +1078,7 @@ function lunchBtnText(req, uuid) {
     const dates = lunchDates(req, uuid);
     if (!dates.length) return '+ 신청';
     // 관리자가 이 사람만 다른 주로 고쳐 두었으면 그렇다고 보인다.
-    return req.dates.every(d => dates.includes(d)) ? '🍙 신청함' : `🍙 ${dates.length}주만`;
+    return req.dates.every(d => dates.includes(d)) ? '🍙 신청함' : `🍙 ${dates.map(mdText).join(', ')}`;
 }
 
 // 명단은 폰에서 두 화면 아래에 있다. 신청을 받는 동안에는 결과 카드 맨 위에서 알리고 데려간다.
@@ -1100,12 +1100,12 @@ function renderLunchNote(req) {
     if (!req) { box.innerHTML = ''; return; }
 
     const month = monthText(req.month);
+    const part = partText(req.dates, req.classDates);
     const anyPrev = [...req.people.values()].some(p => p.prev);
     box.innerHTML = `
         <div class="lr-top">
             <b>🍙 ${month} 김밥 신청을 받습니다</b>
-            <span class="lr-when">${escapeHtml(isFullMonth(req.dates, req.classDates)
-                ? `한 달 전체 · ${req.dates.map(mdText).join(', ')}` : periodText(req.month, req.dates, req.classDates))}</span>
+            ${part ? `<span class="lr-when">${part}</span>` : ''}
             <span>${closeText(req.closeOn)}까지 고칠 수 있습니다</span>
         </div>
         <div class="lr-acts">
@@ -1120,11 +1120,11 @@ function renderLunchNote(req) {
 }
 
 function lunchHeadHtml(req, session) {
-    const full = isFullMonth(req.dates, req.classDates);
+    const part = partText(req.dates, req.classDates);
     return `
         <div class="lr-row lr-head">
             <div class="lr-l">✅ ${session ? mdText(session) : ''} 출석</div>
-            <div class="lr-r"><span>🍙 ${monthText(req.month)} 김밥</span><small>${full ? '한 달' : `${req.dates.length}주만`}</small></div>
+            <div class="lr-r"><span>🍙 ${monthText(req.month)} 김밥</span>${part ? `<small>${part}</small>` : ''}</div>
         </div>`;
 }
 
@@ -1515,8 +1515,7 @@ function refreshSaveBar() {
     if (lunch) {
         const people = getTeamMembers(shownMember.team);
         const on = people.filter(m => lunchOn(lunch, m._uuid)).length;
-        const weeks = isFullMonth(lunch.dates, lunch.classDates) ? '' : ` (${lunch.dates.length}주)`;
-        extra.push(`🍙 ${monthText(lunch.month)} 김밥 ${on}명${weeks}`
+        extra.push(`🍙 ${monthText(lunch.month)} 김밥 ${on}명`
             + (lunchDirty() ? ' · 저장 전' : lunch.entered ? ' · 저장됨' : ' · 아직 입력 전'));
     }
     bar.classList.toggle('lines', extra.length > 0);

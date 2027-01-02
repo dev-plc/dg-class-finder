@@ -8,7 +8,7 @@
 
 1. **SQL 넷** — Supabase → SQL Editor 에서 차례로. 결과의 `anon_can_read` 가 모두 `false`
    `supabase/dg_archive.sql` → `supabase/dg_lunch_request.sql`(김밥 신청) → `supabase/dg_onsite.sql`(온라인 성도의 현장참석) → `supabase/dg_lookup.sql`(다시)
-2. 앱 v157 이 사이트에 나간 뒤 **`scripts/gas/doGet.js` v39** — **dev 계정의 독립 프로젝트**에 붙여넣고 `배포 관리 → ✏️ → 새 버전`
+2. 앱 v158 이 사이트에 나간 뒤 **`scripts/gas/doGet.js` v39** — **dev 계정의 독립 프로젝트**에 붙여넣고 `배포 관리 → ✏️ → 새 버전`
 3. **`scripts/gas/sheet-bound/dgArchive.gs` v13** — **출석부(DB) 시트에 붙은 프로젝트**에 붙여넣고 저장 → 시트를 새로 연다. 배포는 없다.
    ✅ 붙였다 (2026-12-30) — 준비 탭과 연습은 위의 1 · 2 를 기다리지 않고 바로 쓸 수 있다
 4. **보기용 시트를 DB 백업에 잇는다** — 지난 주차의 결석 사유는 보기용에만 있다. 이미 지정해 두었어도 한 번 더 한다

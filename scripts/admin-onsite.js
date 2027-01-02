@@ -9,10 +9,10 @@
 import {
   compareMemberOrder, getMembers, getOnsiteAdmin, getSessions, getToday,
   isOnlineMember, isPastSession, loadAttendanceForSession, saveOnsite,
-} from './members-data.js?v=157';
-import { h } from './dom.js?v=157';
-import { mdText } from './lunch-request.js?v=157';
-import { matches } from './hangul.js?v=157';
+} from './members-data.js?v=158';
+import { h } from './dom.js?v=158';
+import { mdText } from './lunch-request.js?v=158';
+import { matches } from './hangul.js?v=158';
 
 let root = null;
 let compareTeam = (a, b) => a.localeCompare(b, 'ko');

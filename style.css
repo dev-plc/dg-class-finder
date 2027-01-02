@@ -1114,7 +1114,7 @@ label.lr-l { cursor: pointer; }
 .lr-head .lr-l, .lr-head .lr-r { min-height: 38px; font-size: 13px; font-weight: 700; }
 .lr-head .lr-l { background: #E8EEF8; color: #1B3B6F; }
 .lr-head .lr-r { background: #FFE9BD; color: #7A3E00; }
-.lr-head small { font-size: 13px; }
+.lr-head small { font-size: 13px; text-align: center; }
 .lr-btn {
     width: 92px;
     min-height: 42px;

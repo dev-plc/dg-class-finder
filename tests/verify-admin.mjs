@@ -492,7 +492,7 @@ ok('첫 화면이 개인별 보기로 열린다',
   ok('김밥 탭: 폼으로 낸 사람이 섞여 있으면 알린다', /신청 폼이나 시트로 낸 1명/.test(await T('.lq-card')));
   ok('김밥 탭: 시트와 같을 때는 경고가 없다', !/시트의 김밥 탭과 다른/.test(await T('.lq-card')));
   await hit('msg');
-  ok('김밥 탭: 조장에게 보낼 문구를 복사한다', await p.evaluate(() => navigator.clipboard.readText()) === '3월 김밥 신청을 3/6(토) 낮 12시까지 받습니다.\n기간: 3월 한 달 전체 (4주)\n아직 입력 안 한 조: YM1, 남1');
+  ok('김밥 탭: 조장에게 보낼 문구를 복사한다', await p.evaluate(() => navigator.clipboard.readText()) === '3월 김밥 신청을 3/6(토) 낮 12시까지 받습니다.\n아직 입력 안 한 조: YM1, 남1');
   await p.locator('#lunchTab').screenshot({ path: `${SHOT}/admin-lunch.png` });
 
   // --- 기간 ---
@@ -509,6 +509,8 @@ ok('첫 화면이 개인별 보기로 열린다',
   ok('김밥 탭: 이미 신청한 사람을 맞출지 묻는다 (기간 안에 든 사람은 빼고)', /이미 신청한 1명/.test(await T('.lq-ask')) && !sent.length, await T('.lq-ask'));
   await hit('refit');
   ok('김밥 탭: 맞추면 달 전체로 신청한 사람만 새 기간으로 간다', sent.length === 1 && sent[0].action === 'lunch' && sent[0].token === ADMIN_TOKEN && !sent[0].by && JSON.stringify(sent[0].people) === JSON.stringify([{ name: '김하나', phone: '1111', dates: MAR.slice(0, 2) }]), JSON.stringify(sent));
+  await hit('msg');
+  ok('김밥 탭: 몇 주만 받을 때는 보낼 문구에 그 날짜를 적는다', (await p.evaluate(() => navigator.clipboard.readText())).split('\n')[1] === '기간: 3/7, 3/14', await p.evaluate(() => navigator.clipboard.readText()));
   await hit('close-auto'); await hit('period');
   ok('김밥 탭: 마감일을 저절로로 되돌린다', lfx.lunchReq.periods['2027-03'].close === null && /3\/6\(토\)/.test(await top()));
 

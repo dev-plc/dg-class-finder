@@ -491,13 +491,14 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
 
   await enter();
   let v = await see();
-  ok('김밥: 받는 동안 안내 띠에 달 · 기간 · 마감 · 메모가 보인다',
-     /12월 김밥 신청을 받습니다/.test(v.note) && /한 달 전체 · 12\/7, 12\/14, 12\/21, 12\/28/.test(v.note) && /12\/6\(토\) 낮 12시까지 고칠/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
+  ok('김밥: 받는 동안 안내 띠에 달 · 마감 · 메모가 보인다',
+     /12월 김밥 신청을 받습니다/.test(v.note) && /12\/6\(토\) 낮 12시까지 고칠/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
   ok('김밥: 맨 위에서 받는 중이라고 알린다', /12월 김밥 신청 받는 중 12\/6\(토\) 낮 12시까지 · 아직 입력 전 입력하기/.test(v.jump), v.jump);
   await p2.evaluate(() => scrollTo(0, 0)); await p2.click('#lunchJump');
   ok('김밥: 띠를 누르면 신청 칸으로 간다', await p2.waitForFunction(() => { const t = document.getElementById('lunchNote').getBoundingClientRect().top; return t >= 0 && t < innerHeight / 2; }, null, { timeout: 4000 }).then(() => true, () => false));
   ok('김밥: 메모는 글자 그대로 보인다 (태그로 읽지 않는다)', v.note.includes('<b>○○은행</b>'));
-  ok('김밥: 두 칸의 머리글이 무엇의 칸인지 말한다', /11\/30 출석/.test(v.head) && /12월 김밥 한 달/.test(v.head), v.head);
+  ok('김밥: 두 칸의 머리글이 무엇의 칸인지 말한다', /11\/30 출석/.test(v.head) && /12월 김밥$/.test(v.head.trim()), v.head);
+  ok('김밥: 한 달 전체면 기간을 따로 적지 않는다 (\'12월 김밥\' 으로 충분하다)', !/한 달|12\/7|12\/14/.test(v.note + v.head + v.jump + v.bar), v.note + v.head);
   ok('김밥: 지난달에 신청한 사람만 표시된다', v.rows.map(r => r[3]).join() === 'true,false,true,false', JSON.stringify(v.rows));
   ok('김밥: 처음에는 아무도 신청이 아니고, 아직 입력 전이라고 말한다', v.rows.every(r => r[2] === 'false') && /12월 김밥 0명 · 아직 입력 전/.test(v.bar) && v.off, v.bar);
   const lunchStat = () => p2.$eval('#teamSummaryCard .stat.lunch .stat-label', e => e.textContent.trim());
@@ -540,7 +541,7 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   // 관리자가 한 사람만 다른 주로 고쳐 두었다
   reset({ requests: MEMBERS.map((m, i) => ({ member_id: m.id, month: '2025-12', dates: i === 1 ? DEC.slice(0, 1) : [], saved_at: '2025-11-30T01:00:00Z', by_admin: true })) });
   await enter();
-  ok('김밥: 관리자가 한 주만 넣은 사람은 그렇게 보인다', await btns() === '+ 신청,🍙 1주만,+ 신청,+ 신청', await btns());
+  ok('김밥: 관리자가 한 주만 넣은 사람은 그 날짜가 보인다', await btns() === '+ 신청,🍙 12/7,+ 신청,+ 신청', await btns());
   await tap('김조장'); await save();
   ok('김밥: 누르지 않은 사람은 보내지 않는다 (관리자가 고친 것을 덮지 않는다)', sent.length === 1 && sent[0].people.map(p => p.name).join() === '김조장'
      && lfx.lunchReq.requests.find(r => r.member_id === 'u2').dates.length === 1, JSON.stringify(sent));
@@ -561,7 +562,8 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   reset({ periods: { '2025-12': { dates: DEC.slice(0, 2), close: null } } });
   lfx.lunch.push(...DEC.map(d => ({ member_id: 'u4', session_date: d, applied: true })));
   await enter(); v = await see();
-  ok('김밥: 두 주만 받으면 기간과 머리글이 그렇게 바뀐다', /12\/7, 12\/14 \(2주만\)/.test(v.note) && /2주만/.test(v.head), v.note + v.head);
+  ok('김밥: 두 주만 받으면 띠와 머리글에 그 날짜만 적는다', /받습니다\s*12\/7, 12\/14\s*12\/6\(토\)/.test(v.note) && /12월 김밥\s*12\/7, 12\/14$/.test(v.head.trim()) && !/주만|\d주\)/.test(v.note + v.head + v.bar), v.note + v.head + v.bar);
+  await p2.locator('#teamMemberListContainer').screenshot({ path: `${SHOT}/attendance-lunch-part-mobile.png` });
   ok('김밥: 폼으로 미리 낸 사람은 신청으로 보인다', v.rows[3][1] === '🍙 신청함', JSON.stringify(v.rows));
   await tap('김조장'); await save();
   ok('김밥: 정해진 주만 나간다', sent[0].people.every(p => p.dates.every(d => DEC.slice(0, 2).includes(d))) && sent[0].people[0].dates.length === 2 && sent[0].people[3].dates.length === 2, JSON.stringify(sent[0]));
