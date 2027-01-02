@@ -9,9 +9,9 @@
 import {
   compareMemberOrder, getLunchAdmin, getMembers, getSessions, getSheetLunch,
   saveLunch, saveLunchNote, saveLunchPeriod, setLunchMode,
-} from './members-data.js?v=158';
-import { h } from './dom.js?v=158';
-import { closeText, copyText, dayText, isFullMonth, mdText, monthText, partText, periodText, sameDates } from './lunch-request.js?v=158';
+} from './members-data.js?v=159';
+import { h } from './dom.js?v=159';
+import { closeText, copyText, dayText, isFullMonth, mdText, monthText, partText, periodText, sameDates } from './lunch-request.js?v=159';
 
 // 온라인 · 오프라인 조는 모여서 먹는 날에만 신청한다. '아직 입력 안 한 조' 로 재촉하지 않는다.
 const OPTIONAL_PLACES = new Set(['온라인', '오프라인']);

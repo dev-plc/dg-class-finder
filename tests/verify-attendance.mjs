@@ -492,8 +492,8 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   await enter();
   let v = await see();
   ok('김밥: 받는 동안 안내 띠에 달 · 마감 · 메모가 보인다',
-     /12월 김밥 신청을 받습니다/.test(v.note) && /12\/6\(토\) 낮 12시까지 고칠/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
-  ok('김밥: 맨 위에서 받는 중이라고 알린다', /12월 김밥 신청 받는 중 12\/6\(토\) 낮 12시까지 · 아직 입력 전 입력하기/.test(v.jump), v.jump);
+     /12월 김밥 신청을 받습니다/.test(v.note) && /12\/6\(토\) 낮 12시 마감/.test(v.note) && !/고칠 수/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
+  ok('김밥: 맨 위에서 받는 중이라고 알린다', /12월 김밥 신청 받는 중 12\/6\(토\) 낮 12시 마감 · 아직 입력 전 입력하기/.test(v.jump), v.jump);
   await p2.evaluate(() => scrollTo(0, 0)); await p2.click('#lunchJump');
   ok('김밥: 띠를 누르면 신청 칸으로 간다', await p2.waitForFunction(() => { const t = document.getElementById('lunchNote').getBoundingClientRect().top; return t >= 0 && t < innerHeight / 2; }, null, { timeout: 4000 }).then(() => true, () => false));
   ok('김밥: 메모는 글자 그대로 보인다 (태그로 읽지 않는다)', v.note.includes('<b>○○은행</b>'));
