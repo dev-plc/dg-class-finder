@@ -34,21 +34,24 @@ export function lunchMonths(fx) {
   });
 }
 
+/** dg_lunch_is_over — 마감일 낮 12시부터 지난 것이다. now 는 한국 시각 '2027-03-06T11:59', 날짜만 주면 그날 0시 */
+const isOver = (closeOn, now) => now >= `${closeOn}T12:00`;
+
 /** dg_lunch_window — 지금 받는 중인가 */
-export function lunchWindow(fx, today) {
+export function lunchWindow(fx, now) {
   const q = lunchReq(fx);
   const months = lunchMonths(fx);
-  const opened = q.mode === 'open' ? months.find(m => m.month === q.openMonth && m.close_on >= today) : null;
+  const opened = q.mode === 'open' ? months.find(m => m.month === q.openMonth && !isOver(m.close_on, now)) : null;
   const mode = q.mode === 'open' && !opened ? 'closed' : q.mode;
-  const m = opened || months.find(x => x.close_on >= today);
+  const m = opened || months.find(x => !isOver(x.close_on, now));
   if (!m) return { mode, open: false, month: null };
-  const open = mode === 'open' || (mode === 'auto' && !!m.opens_on && today >= m.opens_on);
+  const open = mode === 'open' || (mode === 'auto' && !!m.opens_on && now >= m.opens_on);
   return { mode, open, month: m.month, dates: m.dates, class_dates: m.class_dates, opens_on: m.opens_on, close_on: m.close_on };
 }
 
 /** dg_lookup 이 조장에게 주는 것. 받는 중이 아니면 null */
-export function lunchForTeam(fx, ids, today) {
-  const w = lunchWindow(fx, today);
+export function lunchForTeam(fx, ids, now) {
+  const w = lunchWindow(fx, now);
   if (!w.open) return null;
   const q = lunchReq(fx);
   return {
@@ -62,7 +65,8 @@ export function lunchForTeam(fx, ids, today) {
 export class LunchError extends Error {}
 
 /** 관리자 함수들 — dg_lunch_admin · dg_lunch_set_mode · dg_lunch_set_period · dg_lunch_set_note */
-export function lunchRpc(fx, name, args, today) {
+export function lunchRpc(fx, name, args, now) {
+  const today = now.slice(0, 10);
   const q = lunchReq(fx);
   const all = lunchMonths(fx);
   const find = (month) => all.find(m => m.month === month);
@@ -71,7 +75,7 @@ export function lunchRpc(fx, name, args, today) {
     if (!['auto', 'open', 'closed'].includes(p_mode)) throw new LunchError('모르는 값입니다.');
     if (p_mode === 'open') {
       if (!find(p_month)) throw new LunchError('수업이 없는 달입니다.');
-      if (find(p_month).close_on < today) throw new LunchError('마감일이 지난 달입니다. 마감일을 먼저 늦춘 뒤 여세요.');
+      if (isOver(find(p_month).close_on, now)) throw new LunchError('마감이 지난 달입니다. 마감일을 먼저 늦춘 뒤 여세요.');
     }
     Object.assign(q, { mode: p_mode, openMonth: p_mode === 'open' ? p_month : null });
   }
@@ -100,8 +104,9 @@ export function lunchRpc(fx, name, args, today) {
     return q.notes.map(n => ({ ...n }));
   }
 
-  const w = lunchWindow(fx, today);
-  const months = lunchMonths(fx).filter(m => m.class_dates[m.class_dates.length - 1] >= today);
+  const w = lunchWindow(fx, now);
+  const months = lunchMonths(fx).filter(m => m.class_dates[m.class_dates.length - 1] >= today)
+    .map(m => ({ ...m, over: isOver(m.close_on, now) }));
   const month = months.some(m => m.month === args.p_month) ? args.p_month : (w.month || months[0]?.month || null);
   return {
     today, mode: w.mode, window: w, month, months, notes: q.notes.map(n => ({ ...n })),
@@ -110,9 +115,9 @@ export function lunchRpc(fx, name, args, today) {
 }
 
 /** GAS action:'lunch' 의 답. 시트에 적는 규칙은 verify-gas-lunch 가 진짜 코드로 본다 */
-export function lunchSave(fx, body, today, { admin = false, now = `${today}T05:20:00Z` } = {}) {
+export function lunchSave(fx, body, now, { admin = false, savedAt = `${now.slice(0, 10)}T05:20:00Z` } = {}) {
   const q = lunchReq(fx);
-  const w = lunchWindow(fx, today);
+  const w = lunchWindow(fx, now);
   const no = (code, message) => ({ success: false, version: 37, code, message });
   if (!admin && !(w.open && w.month === body.month)) return no('lunch-closed', '지금은 김밥 신청을 받지 않습니다.');
   if (!admin && body.people.some(p => p.dates.some(d => !w.dates.includes(d)))) {
@@ -124,7 +129,7 @@ export function lunchSave(fx, body, today, { admin = false, now = `${today}T05:2
     const m = (fx.members || []).find(x => x.name === p.name && String(x.phone) === String(p.phone));
     if (!m) { missing.push(`${p.name}${p.phone}`); continue; }
     q.requests = q.requests.filter(r => !(r.member_id === m.id && r.month === body.month));
-    q.requests.push({ member_id: m.id, month: body.month, dates: p.dates.slice(), saved_at: now, by_admin: admin && !body.by });
+    q.requests.push({ member_id: m.id, month: body.month, dates: p.dates.slice(), saved_at: savedAt, by_admin: admin && !body.by });
     fx.lunch = (fx.lunch || []).filter(l => !(l.member_id === m.id && l.session_date.startsWith(body.month)))
       .concat(p.dates.map(d => ({ member_id: m.id, session_date: d, applied: true })));
     saved++;

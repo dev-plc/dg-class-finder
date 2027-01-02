@@ -36,11 +36,11 @@ import {
     splitSubmissionLinks,
     subscribe,
     startAutoRefresh,
-} from './scripts/members-data.js?v=156';
+} from './scripts/members-data.js?v=157';
 
-import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=156';
-import { adminSignIn } from './scripts/admin-auth.js?v=156';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=156';
+import { classifyStatus, renderTeamMatrixHTML } from './scripts/matrix-renderer.js?v=157';
+import { adminSignIn } from './scripts/admin-auth.js?v=157';
+import { closeText, copyText, isFullMonth, mdText, monthText, periodText } from './scripts/lunch-request.js?v=157';
 
 // 1-1. 내 정보 기억
 //
@@ -1088,7 +1088,7 @@ function renderLunchJump(req) {
     jump.hidden = !req;
     if (!req) { jump.innerHTML = ''; return; }
     jump.innerHTML = `<span><b>🍙 ${monthText(req.month)} 김밥 신청 받는 중</b>`
-        + `<small>${dayText(req.closeOn)} 밤까지 · ${req.entered ? '입력함' : '아직 입력 전'}</small></span>`
+        + `<small>${closeText(req.closeOn)}까지 · ${req.entered ? '입력함' : '아직 입력 전'}</small></span>`
         + `<i>${req.entered ? '보기' : '입력하기'} ↓</i>`;
 }
 
@@ -1106,7 +1106,7 @@ function renderLunchNote(req) {
             <b>🍙 ${month} 김밥 신청을 받습니다</b>
             <span class="lr-when">${escapeHtml(isFullMonth(req.dates, req.classDates)
                 ? `한 달 전체 · ${req.dates.map(mdText).join(', ')}` : periodText(req.month, req.dates, req.classDates))}</span>
-            <span>${dayText(req.closeOn)} 밤까지 고칠 수 있습니다</span>
+            <span>${closeText(req.closeOn)}까지 고칠 수 있습니다</span>
         </div>
         <div class="lr-acts">
             ${anyPrev ? '<button type="button" class="lr-act" data-lunch-all="prev">지난달과 같게</button>' : ''}

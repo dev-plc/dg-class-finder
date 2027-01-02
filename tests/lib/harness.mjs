@@ -310,9 +310,9 @@ export const isTutorRole = (role) => /조장|서브튜터|관리자/.test(String
  *   teamLinks   dg_team_links 행 (team · chat_url)
  *   locations   dg_locations 행 (location · image_url · detail_url)
  *   lunchReq    김밥 신청 설정 · 메모 · 신청 (lunch-fake.mjs). 없으면 닫힌 상태
- * @param {string} [today]  한국 날짜 — 김밥 신청을 받는 중인지 가린다
+ * @param {string} [now]  한국 시각 '2027-03-06T11:59' (날짜만 주면 그날 0시) — 김밥 신청을 받는 중인지 가린다
  */
-export function lookupBundle(fx, name, phone, today = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 10)) {
+export function lookupBundle(fx, name, phone, now = new Date(Date.now() + 9 * 36e5).toISOString().slice(0, 16)) {
   const n = normName(name);
   const p = normPhone(phone);
   if (!n || p.length !== 4) return { found: false };
@@ -345,7 +345,7 @@ export function lookupBundle(fx, name, phone, today = new Date(Date.now() + 9 * 
       homework: hw.filter(r => ids.has(r.member_id))
         .map(r => ({ member_id: r.member_id, lecture: r.lecture ?? '', kind: r.kind ?? '' })),
       // 김밥 신청 — 받는 동안에만. 아니면 null.
-      lunch_request: lunchForTeam(fx, ids, today),
+      lunch_request: lunchForTeam(fx, ids, now),
       // 온라인 성도의 현장참석 — 우리 조로 정해졌거나 온 분과, 우리 조원의 현장 기록.
       onsite: onsiteForTeam(fx, me, mates),
     };
@@ -389,7 +389,7 @@ export const PUBLIC_TABLES = new Set(['dg_sessions', 'dg_locations', 'dg_sync_lo
  *   delayMs   dg_lookup 을 늦게 준다 (number 또는 () => number)
  *   fail      dg_lookup 을 500 으로 (boolean 또는 () => boolean)
  *   limited   dg_lookup 이 '틀린 시도가 너무 많다' 로 (같은 꼴)
- *   today     오늘 (김밥 신청 — string 또는 () => string)
+ *   today     지금 (김밥 신청 — '2027-03-06' 이나 '2027-03-06T11:59'. string 또는 () => string)
  * @returns {{ lookups: Array<{name, phone}>, privateReads: string[] }}
  */
 export async function routePublicSupabase(page, fx, opts = {}) {

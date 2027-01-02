@@ -215,6 +215,7 @@ function run(flags = [], env = {}) {
         SUPABASE_SERVICE_ROLE_KEY: 'test-key-not-real',
         GAS_API_URL: `http://localhost:${GAS_PORT}/exec`,
         COHORT_ID: COHORT,
+        START_YEAR: DATES[0].slice(0, 4),   // 옛 꼴(MM/DD)은 연도를 모른다. 안 주면 올해로 읽어 해가 바뀐 뒤 검증이 깨진다
         ...env,
       },
     });

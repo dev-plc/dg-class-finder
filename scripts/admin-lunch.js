@@ -9,9 +9,9 @@
 import {
   compareMemberOrder, getLunchAdmin, getMembers, getSessions, getSheetLunch,
   saveLunch, saveLunchNote, saveLunchPeriod, setLunchMode,
-} from './members-data.js?v=156';
-import { h } from './dom.js?v=156';
-import { copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=156';
+} from './members-data.js?v=157';
+import { h } from './dom.js?v=157';
+import { closeText, copyText, dayText, isFullMonth, mdText, monthText, periodText, sameDates } from './lunch-request.js?v=157';
 
 // 온라인 · 오프라인 조는 모여서 먹는 날에만 신청한다. '아직 입력 안 한 조' 로 재촉하지 않는다.
 const OPTIONAL_PLACES = new Set(['온라인', '오프라인']);
@@ -173,7 +173,7 @@ function render() {
 }
 
 const isLive = (m) => S.data.window.open && S.data.window.month === m.month;
-const isOver = (m) => m.close_on < S.data.today;
+const isOver = (m) => m.over;      // 마감 시각은 서버가 본다 (dg_lunch_is_over)
 
 // 받는 동안 매번 보는 것은 현황이다. 한 번 정해 둔 기간 · 메모는 한 줄로 접는다.
 const setupShut = (m) => (S.setup === null ? isLive(m) || isOver(m) : !S.setup)
@@ -195,10 +195,9 @@ function stateBadge(m) {
 
 function statusText(m) {
   const w = S.data.window;
-  const until = `${dayText(m.close_on)} 밤에 닫힙니다.`;
-  const over = m.close_on < S.data.today;
+  const until = `${closeText(m.close_on)}에 닫힙니다.`;
   if (w.open && w.month === m.month) return until;
-  if (over) return `${dayText(m.close_on)} 밤에 마감했습니다. 아래에서 고칠 수는 있습니다.`;
+  if (isOver(m)) return `${closeText(m.close_on)}에 마감했습니다. 아래에서 고칠 수는 있습니다.`;
   if (S.data.mode === 'open') return `지금은 ${monthText(w.month)} 신청을 받는 중입니다.`;
   if (S.data.mode === 'closed') {
     return '조장 화면에 김밥 칸이 안 보입니다.'
@@ -284,7 +283,7 @@ function periodBox(m) {
       S.close ? h('button', { cls: 'lq-quick', 'data-k': 'close-auto', on: () => { S.close = null; S.dirty = true; render(); } }, '첫 수업 전날로 되돌리기') : null),
     h('div', { cls: 'lq-line lq-end' },
       h('p', { cls: `lq-hint${S.bad ? ' bad' : ''}`, role: 'status' },
-        S.hint || `${periodText(m.month, S.picked, m.class_dates)} · 마감 ${dayText(close)} 밤`),
+        S.hint || `${periodText(m.month, S.picked, m.class_dates)} · 마감 ${closeText(close)}`),
       h('button', { cls: 'lq-go', 'data-k': 'period', disabled: !S.dirty || !!S.busy, on: () => savePeriod(m) },
         S.busy === 'period' ? '저장 중…' : S.dirty ? '기간 저장' : '저장됨')),
     say('period'), refitBox());
@@ -428,7 +427,7 @@ function openFix(t, scroll = false) {
 }
 
 async function copyMissing(btn, m, miss) {
-  const ok = await copyText(`${monthText(m.month)} 김밥 신청을 ${dayText(m.close_on)} 밤까지 받습니다.\n`
+  const ok = await copyText(`${monthText(m.month)} 김밥 신청을 ${closeText(m.close_on)}까지 받습니다.\n`
     + `기간: ${periodText(m.month, m.dates, m.class_dates)}\n`
     + `아직 입력 안 한 조: ${miss.map(t => t.name).join(', ')}`);
   btn.textContent = ok ? '복사됨' : '복사 안 됨';

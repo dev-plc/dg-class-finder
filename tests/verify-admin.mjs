@@ -479,7 +479,7 @@ ok('첫 화면이 개인별 보기로 열린다',
   ok('김밥 탭: 받기 전에는 재촉하지 않는다 (빨간 조 · 보낼 문구가 없다)', !(await p.$('.lq-miss')) && !(await p.$('[data-k="msg"]')) && /받기 전/.test(await row('YM1')) && /아직 받기 전입니다/.test(await T('.lq-card')), await row('YM1'));
   lfx.lunchReq.requests.push(...kept); await hit('reload');
   await hit('mode-auto');
-  ok('김밥 탭: 자동을 누르면 언제 닫히는지 말한다', lfx.lunchReq.mode === 'auto' && /받는 중3\/6\(토\) 밤에 닫힙니다/.test(await top()) && await p.getAttribute('[data-k="mode-auto"]', 'aria-pressed') === 'true', await top());
+  ok('김밥 탭: 자동을 누르면 언제 닫히는지 말한다', lfx.lunchReq.mode === 'auto' && /받는 중3\/6\(토\) 낮 12시에 닫힙니다/.test(await top()) && await p.getAttribute('[data-k="mode-auto"]', 'aria-pressed') === 'true', await top());
   ok('김밥 탭: 받는 중에는 기간 · 메모를 한 줄로 접는다', /기간 3월 한 달 전체 \(4주\).*안내 메모 1개/.test(await T('.lq-set')) && !(await p.$('.lq-memo')), await T('.lq-set'));
   await open();
   ok('김밥 탭: 메모는 글자 그대로 · 줄바꿈까지 보인다', (await p.$eval('.lq-memo p', e => e.innerText)) === '첫 메모\n둘째 줄 <i>기울임</i>');
@@ -492,7 +492,7 @@ ok('첫 화면이 개인별 보기로 열린다',
   ok('김밥 탭: 폼으로 낸 사람이 섞여 있으면 알린다', /신청 폼이나 시트로 낸 1명/.test(await T('.lq-card')));
   ok('김밥 탭: 시트와 같을 때는 경고가 없다', !/시트의 김밥 탭과 다른/.test(await T('.lq-card')));
   await hit('msg');
-  ok('김밥 탭: 조장에게 보낼 문구를 복사한다', await p.evaluate(() => navigator.clipboard.readText()) === '3월 김밥 신청을 3/6(토) 밤까지 받습니다.\n기간: 3월 한 달 전체 (4주)\n아직 입력 안 한 조: YM1, 남1');
+  ok('김밥 탭: 조장에게 보낼 문구를 복사한다', await p.evaluate(() => navigator.clipboard.readText()) === '3월 김밥 신청을 3/6(토) 낮 12시까지 받습니다.\n기간: 3월 한 달 전체 (4주)\n아직 입력 안 한 조: YM1, 남1');
   await p.locator('#lunchTab').screenshot({ path: `${SHOT}/admin-lunch.png` });
 
   // --- 기간 ---
@@ -505,7 +505,7 @@ ok('첫 화면이 개인별 보기로 열린다',
   ok('김밥 탭: 저장 안 한 기간이 있으면 달을 바꾸기 전에 묻는다', pr.length === 1 && await p.inputValue('#lqMonth') === '2027-03'); yes = true;
   await p.fill('#lqClose', '2027-03-04'); await p.dispatchEvent('#lqClose', 'change'); await p.waitForTimeout(100);
   await hit('period');
-  ok('김밥 탭: 기간과 마감일이 저장된다', JSON.stringify(lfx.lunchReq.periods['2027-03']) === JSON.stringify({ dates: MAR.slice(0, 2), close: '2027-03-04' }) && /3\/4\(목\) 밤에 닫힙니다/.test(await T('.lq-top')), JSON.stringify(lfx.lunchReq.periods));
+  ok('김밥 탭: 기간과 마감일이 저장된다', JSON.stringify(lfx.lunchReq.periods['2027-03']) === JSON.stringify({ dates: MAR.slice(0, 2), close: '2027-03-04' }) && /3\/4\(목\) 낮 12시에 닫힙니다/.test(await T('.lq-top')), JSON.stringify(lfx.lunchReq.periods));
   ok('김밥 탭: 이미 신청한 사람을 맞출지 묻는다 (기간 안에 든 사람은 빼고)', /이미 신청한 1명/.test(await T('.lq-ask')) && !sent.length, await T('.lq-ask'));
   await hit('refit');
   ok('김밥 탭: 맞추면 달 전체로 신청한 사람만 새 기간으로 간다', sent.length === 1 && sent[0].action === 'lunch' && sent[0].token === ADMIN_TOKEN && !sent[0].by && JSON.stringify(sent[0].people) === JSON.stringify([{ name: '김하나', phone: '1111', dates: MAR.slice(0, 2) }]), JSON.stringify(sent));
@@ -540,11 +540,13 @@ ok('첫 화면이 개인별 보기로 열린다',
 
   // --- 다른 달 · 지금 열기 · 받지 않음 · 실패 ---
   await p.selectOption('#lqMonth', '2027-04'); await p.waitForTimeout(200);
-  ok('김밥 탭: 다른 달을 미리 볼 수 있다', /4월 김밥 신청열릴 예정3\/28\(일\)에 저절로 열리고, 4\/3\(토\) 밤에 닫힙니다/.test(await top()), await top());
+  ok('김밥 탭: 다른 달을 미리 볼 수 있다', /4월 김밥 신청열릴 예정3\/28\(일\)에 저절로 열리고, 4\/3\(토\) 낮 12시에 닫힙니다/.test(await top()), await top());
   await hit('mode-open');
   ok('김밥 탭: 지금 열기는 보고 있는 달을 연다', lfx.lunchReq.mode === 'open' && lfx.lunchReq.openMonth === '2027-04' && /받는 중/.test(await top()));
-  today = '2027-04-05'; await hit('reload');
-  ok('김밥 탭: 마감이 지난 달은 닫힌 것으로 보인다', /마감4\/3\(토\) 밤에 마감했습니다/.test(await top()) && await p.getAttribute('[data-k="mode-closed"]', 'aria-pressed') === 'true', await T('.lq-top'));
+  today = '2027-04-03T11:59'; await hit('reload');
+  ok('김밥 탭: 마감 날 오전에는 아직 받는 중이다', /받는 중4\/3\(토\) 낮 12시에 닫힙니다/.test(await top()), await top());
+  today = '2027-04-03T12:00'; await hit('reload');
+  ok('김밥 탭: 마감이 지난 달은 닫힌 것으로 보인다', /마감4\/3\(토\) 낮 12시에 마감했습니다/.test(await top()) && await p.getAttribute('[data-k="mode-closed"]', 'aria-pressed') === 'true', await T('.lq-top'));
   await hit('mode-open');
   ok('김밥 탭: 마감이 지난 달을 열려 하면 무엇을 할지 알린다', /마감일을 먼저 늦춘 뒤/.test(await T('.lq-top .lq-say')), await T('.lq-top'));
   rpcFail = () => ({ status: 401, body: { code: '42501', message: 'permission denied' } }); await hit('mode-closed');

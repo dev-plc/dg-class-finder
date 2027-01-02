@@ -36,12 +36,12 @@ create table if not exists public.dg_lunch_settings (
   updated_at timestamptz not null default now()
 );
 
--- 달마다 다르게 정한 기간. 줄이 없으면 한 달 전체 · 첫 수업 전날 마감이다.
+-- 달마다 다르게 정한 기간. 줄이 없으면 한 달 전체 · 첫 수업 전날 낮 12시 마감이다.
 create table if not exists public.dg_lunch_periods (
   cohort_id  text not null,
   month      text not null check (month ~ '^\d{4}-\d{2}$'),
   dates      date[] not null,                                 -- 받을 수업일
-  close_on   date,                                            -- 이 날 밤까지. null = 첫 수업 전날
+  close_on   date,                                            -- 이 날 낮 12시까지. null = 첫 수업 전날
   updated_at timestamptz not null default now(),
   primary key (cohort_id, month)
 );
@@ -105,7 +105,14 @@ as $$
   order by c.month;
 $$;
 
-create or replace function public.dg_lunch_window_at(p_cohort text, p_today date)
+-- 마감이 지났는가 — 마감일의 **낮 12시**부터 지난 것이다. 시각은 여기 한 곳에만 있다.
+-- 바꾸면 화면 글자(scripts/lunch-request.js closeText)와 tests/lib/lunch-fake.mjs 도 같이 고친다.
+create or replace function public.dg_lunch_is_over(p_close_on date, p_now timestamp)
+returns boolean language sql immutable as $$
+  select p_now >= p_close_on + time '12:00';
+$$;
+
+create or replace function public.dg_lunch_window_at(p_cohort text, p_now timestamp)
 returns jsonb
 language plpgsql
 stable
@@ -120,30 +127,31 @@ begin
   v_mode := coalesce(v_mode, 'closed');
 
   if v_mode = 'open' then
-    select * into m from public.dg_lunch_months(p_cohort) x where x.month = v_month and x.close_on >= p_today;
+    select * into m from public.dg_lunch_months(p_cohort) x where x.month = v_month and not public.dg_lunch_is_over(x.close_on, p_now);
     if not found then v_mode := 'closed'; end if;             -- 연 달의 마감이 지나면 닫힘으로 돌아간다
   end if;
   if v_mode <> 'open' then
-    select * into m from public.dg_lunch_months(p_cohort) x where x.close_on >= p_today order by x.month limit 1;
+    select * into m from public.dg_lunch_months(p_cohort) x where not public.dg_lunch_is_over(x.close_on, p_now) order by x.month limit 1;
     if not found then return jsonb_build_object('mode', v_mode, 'open', false, 'month', null); end if;
   end if;
 
   return jsonb_build_object(
     'mode', v_mode,
     -- 자동은 앞달 마지막 수업일에 열린다. 기수의 첫 달은 앞에 수업이 없어 저절로 열리지 않는다.
-    'open', v_mode = 'open' or (v_mode = 'auto' and m.opens_on is not null and p_today >= m.opens_on),
+    'open', v_mode = 'open' or (v_mode = 'auto' and m.opens_on is not null and p_now >= m.opens_on),
     'month', m.month, 'dates', to_jsonb(m.dates), 'class_dates', to_jsonb(m.class_dates),
     'opens_on', m.opens_on, 'close_on', m.close_on);
 end;
 $$;
 
-create or replace function public.dg_lunch_today() returns date language sql stable as $$
-  select (now() at time zone 'Asia/Seoul')::date;
+-- 한국 시각으로 지금
+create or replace function public.dg_lunch_now() returns timestamp language sql stable as $$
+  select now() at time zone 'Asia/Seoul';
 $$;
 
 create or replace function public.dg_lunch_window(p_cohort text)
 returns jsonb language sql stable set search_path = public as $$
-  select public.dg_lunch_window_at(p_cohort, public.dg_lunch_today());
+  select public.dg_lunch_window_at(p_cohort, public.dg_lunch_now());
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -190,14 +198,16 @@ security definer
 set search_path = public
 as $$
 declare
-  v_today  date := public.dg_lunch_today();
+  v_now    timestamp := public.dg_lunch_now();
+  v_today  date := v_now::date;
   w        jsonb;
   v_months jsonb;
   v_month  text;
 begin
   perform public.dg_lunch_require_admin();
   w := public.dg_lunch_window(p_cohort);
-  select coalesce(jsonb_agg(to_jsonb(x) order by x.month), '[]'::jsonb) into v_months
+  select coalesce(jsonb_agg(to_jsonb(x) || jsonb_build_object('over', public.dg_lunch_is_over(x.close_on, v_now)) order by x.month), '[]'::jsonb)
+    into v_months
   from public.dg_lunch_months(p_cohort) x
   where x.class_dates[cardinality(x.class_dates)] >= v_today;     -- 다 지난 달은 고를 수 없다
 
@@ -230,8 +240,8 @@ begin
   if p_mode = 'open' then
     select x.close_on into v_close from public.dg_lunch_months(p_cohort) x where x.month = p_month;
     if not found then raise exception '수업이 없는 달입니다.'; end if;
-    if v_close < public.dg_lunch_today() then
-      raise exception '마감일이 지난 달입니다. 마감일을 먼저 늦춘 뒤 여세요.';
+    if public.dg_lunch_is_over(v_close, public.dg_lunch_now()) then
+      raise exception '마감이 지난 달입니다. 마감일을 먼저 늦춘 뒤 여세요.';
     end if;
   end if;
   insert into public.dg_lunch_settings (cohort_id, mode, open_month)
@@ -356,7 +366,8 @@ $$;
 -- 새 함수는 기본으로 anon · authenticated 에게도 실행 권한이 붙는다. 먼저 다 걷고 필요한 것만 연다.
 -- ---------------------------------------------------------------------------
 revoke all on function
-  public.dg_lunch_months(text), public.dg_lunch_window_at(text, date), public.dg_lunch_window(text), public.dg_lunch_today(),
+  public.dg_lunch_months(text), public.dg_lunch_window_at(text, timestamp), public.dg_lunch_window(text),
+  public.dg_lunch_now(), public.dg_lunch_is_over(date, timestamp),
   public.dg_lunch_for_team(text, text), public.dg_lunch_require_admin(),
   public.dg_lunch_admin(text, text), public.dg_lunch_set_mode(text, text, text),
   public.dg_lunch_set_period(text, text, date[], date), public.dg_lunch_set_note(text, bigint, text),
@@ -367,7 +378,8 @@ grant execute on function
   public.dg_lunch_set_period(text, text, date[], date), public.dg_lunch_set_note(text, bigint, text)
 to authenticated;                                              -- 안에서 관리자인지 다시 본다
 grant execute on function
-  public.dg_lunch_months(text), public.dg_lunch_window_at(text, date), public.dg_lunch_window(text), public.dg_lunch_today(),
+  public.dg_lunch_months(text), public.dg_lunch_window_at(text, timestamp), public.dg_lunch_window(text),
+  public.dg_lunch_now(), public.dg_lunch_is_over(date, timestamp),
   public.dg_lunch_apply(text, text, jsonb, boolean)
 to service_role;
 

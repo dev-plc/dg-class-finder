@@ -16,6 +16,9 @@ export const mdText = (iso) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8,
 /** '2027-03-06' → '3/6(토)' */
 export const dayText = (iso) => `${mdText(iso)}(${DAY[utc(iso).getUTCDay()]})`;
 
+/** 마감 — '3/6(토) 낮 12시'. 시각을 정하는 곳은 DB 함수 dg_lunch_is_over 다. 바꾸면 같이 고친다 */
+export const closeText = (iso) => `${dayText(iso)} 낮 12시`;
+
 export const sameDates = (a, b) => a.length === b.length && a.every((d, i) => d === b[i]);
 
 /** 그 달 수업일을 모두 받는가 */

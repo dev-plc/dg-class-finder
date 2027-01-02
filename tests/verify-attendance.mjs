@@ -492,8 +492,8 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   await enter();
   let v = await see();
   ok('김밥: 받는 동안 안내 띠에 달 · 기간 · 마감 · 메모가 보인다',
-     /12월 김밥 신청을 받습니다/.test(v.note) && /한 달 전체 · 12\/7, 12\/14, 12\/21, 12\/28/.test(v.note) && /12\/6\(토\) 밤까지/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
-  ok('김밥: 맨 위에서 받는 중이라고 알린다', /12월 김밥 신청 받는 중 12\/6\(토\) 밤까지 · 아직 입력 전 입력하기/.test(v.jump), v.jump);
+     /12월 김밥 신청을 받습니다/.test(v.note) && /한 달 전체 · 12\/7, 12\/14, 12\/21, 12\/28/.test(v.note) && /12\/6\(토\) 낮 12시까지 고칠/.test(v.note) && v.note.includes('000-0000 (예금주 예시)'), v.note);
+  ok('김밥: 맨 위에서 받는 중이라고 알린다', /12월 김밥 신청 받는 중 12\/6\(토\) 낮 12시까지 · 아직 입력 전 입력하기/.test(v.jump), v.jump);
   await p2.evaluate(() => scrollTo(0, 0)); await p2.click('#lunchJump');
   ok('김밥: 띠를 누르면 신청 칸으로 간다', await p2.waitForFunction(() => { const t = document.getElementById('lunchNote').getBoundingClientRect().top; return t >= 0 && t < innerHeight / 2; }, null, { timeout: 4000 }).then(() => true, () => false));
   ok('김밥: 메모는 글자 그대로 보인다 (태그로 읽지 않는다)', v.note.includes('<b>○○은행</b>'));
@@ -575,7 +575,7 @@ ok('브라우저 저장소에 명단이 없다 (조원 이름이 하나도 없�
   said.length = 0; await check('이조원'); await save();
   ok('김밥: 출석만 실패하면 김밥은 저장하고 무엇이 안 됐는지 말한다', lfx.lunchReq.requests.length === 4 && /출석은 저장 안 됨.*김밥 1명 저장 완료/.test((await see()).bar) && said.length === 1, (await see()).bar + said.join());
   await p2.clock.runFor(7000); reply = null; said.length = 0;
-  today = '2025-12-07'; await tap('이조원'); if (!(await see()).off) await save();
+  today = '2025-12-06T12:00'; await tap('이조원'); if (!(await see()).off) await save();
   await p2.waitForTimeout(300); v = await see();
   ok('김밥: 그새 마감됐으면 알리고 신청 칸과 띠를 거둔다', /받지 않습니다/.test(said.join()) && v.note === null && v.jump === null && !v.rows.length && v.old === 4, said.join() + JSON.stringify(v));
 

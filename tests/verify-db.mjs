@@ -367,13 +367,13 @@ try {
   ok('김밥: SQL 을 돌리기 전에도 조장 조회는 된다 (신청 칸만 없다)',
      lookup('김조장', '1111').team?.lunch_request === null);
   db.sqlFile(S('dg_lunch_request.sql'));
-  ok('김밥: 오늘은 한국 날짜다',
-     one(db.sql(`select public.dg_lunch_today() = (now() + interval '9 hours')::timestamp::date
-                 from (select set_config('timezone', 'UTC', false)) z`)) === 't');
-  // 화면 검증이 쓰는 가짜 서버(lunch-fake.mjs)와 **날짜마다** 같은 답인지 견준다.
+  ok('김밥: 지금은 한국 시각이다 (서버의 시간대와 상관없이)',
+     ['UTC', 'Asia/Seoul', 'America/New_York'].every(z => one(db.sql(
+       `set timezone = '${z}'; select public.dg_lunch_now() = now() at time zone 'UTC' + interval '9 hours'`)).endsWith('t')));
+  // 화면 검증이 쓰는 가짜 서버(lunch-fake.mjs)와 **날마다 · 마감 앞뒤로** 같은 답인지 견준다.
   const canon = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
     ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
-  const setToday = (d) => db.sql(`create or replace function public.dg_lunch_today() returns date language sql stable as $f$ select '${d}'::date $f$`);
+  const setNow = (t) => db.sql(`create or replace function public.dg_lunch_now() returns timestamp language sql stable as $f$ select '${t}'::timestamp $f$`);
   const lfx = { sessions: json(db.sql(`select json_agg(json_build_object('session_date', session_date, 'name', name) order by session_date)
                                        from dg_sessions where cohort_id = 'DG-2026'`)), members: [], lunch: [] };
   const rpcSql = (name, args) => {
@@ -394,36 +394,38 @@ try {
     return real.ok ? json(real) : null;
   };
   const sweep = (label) => {
-    const rows = json(db.sql(`select json_object_agg(d::date, public.dg_lunch_window_at('DG-2026', d::date))
-                              from generate_series('2026-03-20'::date, '2026-12-31'::date, interval '1 day') d`));
+    const rows = json(db.sql(`select json_object_agg(to_char(d + t, 'YYYY-MM-DD"T"HH24:MI'), public.dg_lunch_window_at('DG-2026', d + t))
+                              from generate_series('2026-03-20'::timestamp, '2026-12-31', interval '1 day') d,
+                                   unnest(array['00:00', '11:59', '12:00', '23:59']::interval[]) t`));
     const bad = Object.keys(rows).filter(d => canon(rows[d]) !== canon(lunchWindow(lfx, d)));
-    if (bad.length) diffs.push(`${label}: ${bad.length}일 다름 — ${bad[0]} 진짜 ${canon(rows[bad[0]])} 가짜 ${canon(lunchWindow(lfx, bad[0]))}`);
+    if (bad.length) diffs.push(`${label}: ${bad.length}번 다름 — ${bad[0]} 진짜 ${canon(rows[bad[0]])} 가짜 ${canon(lunchWindow(lfx, bad[0]))}`);
     return rows;
   };
-  setToday(today);
+  setNow(today);
   const first = sweep('처음');
-  ok('김밥: 처음은 닫힘이다 (관리자가 켜기 전에는 어느 날에도 안 열린다)', Object.values(first).every(w => w.open === false && w.mode === 'closed'));
+  ok('김밥: 처음은 닫힘이다 (관리자가 켜기 전에는 어느 때에도 안 열린다)', Object.values(first).every(w => w.open === false && w.mode === 'closed'));
 
   both('dg_lunch_set_mode', { p_mode: 'auto', p_month: '2026-07' });
   const auto = sweep('자동');
-  ok('김밥: 자동 — 달 마지막 수업일에 열리고 첫 수업 전날 밤에 닫힌다',
-     !auto['2026-06-27'].open && auto['2026-06-28'].open && auto['2026-06-28'].month === '2026-07'
-     && auto['2026-07-04'].open && !auto['2026-07-05'].open && auto['2026-07-05'].month === '2026-08' && auto['2026-07-26'].open,
-     canon(auto['2026-06-28']));
+  ok('김밥: 자동 — 달 마지막 수업일에 열리고 첫 수업 전날 낮 12시에 닫힌다',
+     !auto['2026-06-27T23:59'].open && auto['2026-06-28T00:00'].open && auto['2026-06-28T00:00'].month === '2026-07'
+     && auto['2026-07-04T11:59'].open && !auto['2026-07-04T12:00'].open && auto['2026-07-04T12:00'].month === '2026-08' && auto['2026-07-26T00:00'].open,
+     canon(auto['2026-07-04T12:00']));
   ok('김밥: 자동이어도 기수의 첫 달은 저절로 안 열리고, 마지막 달 뒤에는 받을 달이 없다',
-     !auto['2026-03-28'].open && auto['2026-03-28'].month === '2026-03' && auto['2026-12-31'].month === null);
+     !auto['2026-03-28T00:00'].open && auto['2026-03-28T00:00'].month === '2026-03' && auto['2026-12-31T00:00'].month === null);
 
   both('dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-12', '2026-07-05'], p_close: null });
   both('dg_lunch_set_period', { p_month: '2026-08', p_dates: ['2026-08-16', '2026-08-23'], p_close: '2026-08-12' });
   const cut = sweep('기간 줄임');
   ok('김밥: 두 주만 받기 · 마감일 바꾸기가 그대로 나온다',
-     canon(cut['2026-06-28'].dates) === '["2026-07-05","2026-07-12"]' && cut['2026-06-28'].class_dates.length === 4
-     && cut['2026-08-12'].open && cut['2026-08-12'].month === '2026-08' && !cut['2026-08-13'].open);
+     canon(cut['2026-06-28T00:00'].dates) === '["2026-07-05","2026-07-12"]' && cut['2026-06-28T00:00'].class_dates.length === 4);
+  ok('김밥: 따로 정한 마감일도 그날 낮 12시에 닫힌다',
+     cut['2026-08-12T11:59'].open && cut['2026-08-12T11:59'].month === '2026-08' && !cut['2026-08-12T12:00'].open);
   both('dg_lunch_set_mode', { p_mode: 'open', p_month: '2026-09' });
   const opened = sweep('지금 열기');
   ok('김밥: 지금 열기 — 고른 달만 바로 열리고 마감이 지나면 닫힘으로 돌아간다',
-     opened['2026-06-28'].open && opened['2026-06-28'].month === '2026-09' && opened['2026-09-05'].open
-     && !opened['2026-09-06'].open && opened['2026-09-06'].mode === 'closed' && !opened['2026-09-27'].open);
+     opened['2026-06-28T00:00'].open && opened['2026-06-28T00:00'].month === '2026-09' && opened['2026-09-05T11:59'].open
+     && !opened['2026-09-05T12:00'].open && opened['2026-09-05T12:00'].mode === 'closed' && !opened['2026-09-27T00:00'].open);
   for (const [name, args] of [
     ['dg_lunch_set_mode', { p_mode: 'maybe', p_month: null }],
     ['dg_lunch_set_mode', { p_mode: 'open', p_month: '2027-01' }],
@@ -448,6 +450,15 @@ try {
   both('dg_lunch_set_period', { p_month: '2026-07', p_dates: ['2026-07-05', '2026-07-12'], p_close: null });
   both('dg_lunch_set_mode', { p_mode: 'auto', p_month: null });
   for (const m of [null, '2026-09', '2026-04', '엉뚱']) both('dg_lunch_admin', { p_month: m });
+  // 마감 날 낮 12시 앞뒤 — 관리자 화면의 '마감' 표시와 '지금 열기' 도 같은 시각에 바뀐다
+  const atNoon = ['2026-07-04T11:59', '2026-07-04T12:00'].map((t) => {
+    setNow(today = t);
+    const a = both('dg_lunch_admin', { p_month: '2026-07' }), may = both('dg_lunch_set_mode', { p_mode: 'open', p_month: '2026-07' }) !== null;
+    both('dg_lunch_set_mode', { p_mode: 'auto', p_month: null });
+    return `${a.window.open} ${a.months.find(x => x.month === '2026-07').over} ${may}`;
+  });
+  setNow(today = '2026-06-28');
+  ok('김밥: 관리자 화면도 낮 12시에 마감으로 바뀌고, 그 뒤에는 그 달을 못 연다', atNoon.join(' | ') === 'true false true | false true false', atNoon.join(' | '));
 
   // --- 저장 (GAS 가 부르는 것) ---
   const idOf = (n) => one(db.sql(`select id from dg_members where name = '${n}' and cohort_id = 'DG-2026'`));
@@ -484,15 +495,17 @@ try {
      JSON.stringify(lead));
   const plain = lookup('이조원', '2222');
   ok('김밥: 조장이 아닌 사람에게는 기간도 메모도 안 나간다', plain.team === null && !JSON.stringify(plain).includes('계좌'));
-  setToday('2026-07-05');
-  ok('김밥: 마감이 지나면 조장에게도 안 나간다', lookup('김조장', '1111').team.lunch_request === null
+  setNow('2026-07-04T11:59');
+  const last = lookup('김조장', '1111').team.lunch_request;
+  setNow('2026-07-04T12:00');
+  ok('김밥: 마감이 지나면 조장에게도 안 나간다 (11시 59분까지는 나간다)', last?.close_on === '2026-07-04' && lookup('김조장', '1111').team.lunch_request === null
      && !JSON.stringify(lookup('김조장', '1111')).includes('계좌'));
-  setToday(today);
+  setNow(today);
   const adm = json(call('dg_lunch_admin', { p_month: '2026-07' }));
   ok('김밥: 관리자는 모든 조의 신청을 받고, 관리자가 넣은 것이 표시된다',
      adm.requests.length === 3 && adm.requests.find(r => r.member_id === other).by_admin === true
      && adm.requests.find(r => r.member_id === chief).by_admin === false && !Number.isNaN(Date.parse(adm.requests[0].saved_at)));
-  ok('김밥: 가짜 서버와 진짜 SQL 의 답이 날짜마다 · 요청마다 같다', diffs.length === 0, diffs.slice(0, 3).join('\n'));
+  ok('김밥: 가짜 서버와 진짜 SQL 의 답이 마감 앞뒤로 · 요청마다 같다', diffs.length === 0, diffs.slice(0, 3).join('\n'));
 
   // --- 권한 ---
   const LUNCH_TABLES = ['dg_lunch_settings', 'dg_lunch_periods', 'dg_lunch_notes', 'dg_lunch_requests'];
